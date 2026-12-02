@@ -1,8 +1,17 @@
 """legends-stripe: portable Stripe payments, catalog governance, B2B invoicing, treasury telemetry, and webhook fortification CLI."""
 
-__version__ = "0.1.5"
+__version__ = "0.2.0"
 
-from .api import StripeClient, StripeError, classify_key, classify_stripe_key, load_dotenv_file, scrub_secrets
+from .api import (
+    DEFAULT_STRIPE_API_VERSION,
+    StripeClient,
+    StripeError,
+    classify_key,
+    classify_stripe_key,
+    load_dotenv_file,
+    resolve_api_version,
+    scrub_secrets,
+)
 from .blueprints import get_blueprint, list_blueprints
 from .catalog import (
     audit_catalog,
@@ -26,6 +35,8 @@ from .telemetry import build_treasury_telemetry, render_telemetry_markdown
 from .webhooks import (
     audit_webhooks,
     check_custom_domain,
+    fetch_v2_event,
+    inspect_webhook_event_payload,
     probe_unsigned_webhook_gate,
     sign_stripe_webhook_payload,
     upsert_webhook_endpoint,
@@ -34,11 +45,13 @@ from .webhooks import (
 
 __all__ = [
     "__version__",
+    "DEFAULT_STRIPE_API_VERSION",
     "StripeClient",
     "StripeError",
     "classify_key",
     "classify_stripe_key",
     "load_dotenv_file",
+    "resolve_api_version",
     "scrub_secrets",
     "audit_env_file",
     "build_price_map",
@@ -62,6 +75,8 @@ __all__ = [
     "probe_unsigned_webhook_gate",
     "sign_stripe_webhook_payload",
     "verify_stripe_webhook_signature",
+    "inspect_webhook_event_payload",
+    "fetch_v2_event",
     "check_custom_domain",
     "list_blueprints",
     "get_blueprint",

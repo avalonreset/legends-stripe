@@ -4,12 +4,14 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import re
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from typing import Any
 
+from . import __version__
 from .api import (
     SOFT_LAND_WEBHOOK_EVENTS,
     StripeClient,
@@ -23,6 +25,9 @@ from .api import (
 )
 
 EXPECTED_STRIPE_CNAME = "hosted-checkout.stripecdn.com"
+_V2_THIN_OBJECT_TYPES = {"v2.core.event", "v2.core.event_notification", "event_notification"}
+_SAFE_EVENT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{3,128}$")
+_SAFE_STRIPE_PATH_RE = re.compile(r"^/v[12]/[A-Za-z0-9_./-]+$")
 
 DNS_RCODE_MAP = {
     0: "NOERROR",
@@ -57,6 +62,131 @@ def sign_stripe_webhook_payload(
     }
 
 
+def inspect_webhook_event_payload(payload: str | bytes) -> dict[str, Any]:
+    """Classify a Stripe webhook payload as a v2 thin event_notification or classic v1 snapshot event."""
+    raw_text = payload.decode("utf-8", errors="replace") if isinstance(payload, bytes) else payload
+    try:
+        parsed = json.loads(raw_text)
+    except Exception:
+        return {"event_style": "unknown", "json_valid": False}
+    if not isinstance(parsed, dict):
+        return {"event_style": "unknown", "json_valid": True}
+
+    obj_type = parsed.get("object")
+    event_id = parsed.get("id")
+    event_type = parsed.get("type")
+    data_obj = parsed.get("data")
+    has_snapshot_data = isinstance(data_obj, dict) and isinstance(data_obj.get("object"), dict)
+    related_raw = parsed.get("related_object")
+
+    is_thin = (
+        (isinstance(obj_type, str) and obj_type in _V2_THIN_OBJECT_TYPES)
+        or (isinstance(related_raw, dict) and obj_type != "event" and not has_snapshot_data)
+        or (
+            isinstance(event_type, str)
+            and event_type.startswith(("v1.", "v2."))
+            and obj_type != "event"
+            and not has_snapshot_data
+        )
+    )
+
+    if is_thin:
+        issues: list[str] = []
+        safe_event_id: str | None = None
+        if not isinstance(event_id, str) or not event_id.strip():
+            issues.append("Thin event notification is missing required string 'id'.")
+        elif not _SAFE_EVENT_ID_RE.fullmatch(event_id.strip()):
+            issues.append("Thin event 'id' contains unexpected characters.")
+        else:
+            safe_event_id = event_id.strip()
+
+        if not isinstance(event_type, str) or not event_type.strip():
+            issues.append("Thin event notification is missing required string 'type'.")
+
+        related_summary: dict[str, Any] | None = None
+        safe_related_url: str | None = None
+        if related_raw is not None:
+            if not isinstance(related_raw, dict):
+                issues.append("Thin event 'related_object' must be a JSON object when present.")
+            else:
+                rel_id = related_raw.get("id")
+                rel_type = related_raw.get("type")
+                rel_url = related_raw.get("url")
+                if rel_url is not None:
+                    if (
+                        isinstance(rel_url, str)
+                        and _SAFE_STRIPE_PATH_RE.fullmatch(rel_url.strip())
+                        and ".." not in rel_url
+                    ):
+                        safe_related_url = rel_url.strip()
+                    else:
+                        issues.append("Thin event 'related_object.url' is not a safe relative Stripe /v1/ or /v2/ path.")
+                if not rel_type or not isinstance(rel_type, str):
+                    issues.append("Thin event 'related_object' is missing string 'type'.")
+                related_summary = {
+                    "id": rel_id if isinstance(rel_id, str) else None,
+                    "type": rel_type if isinstance(rel_type, str) else None,
+                    "url": safe_related_url,
+                }
+
+        event_endpoint = f"/v2/core/events/{safe_event_id}" if safe_event_id else "/v2/core/events/{id}"
+        guidance = (
+            f"Verified Stripe v2 thin event notification. Retrieve full event details via GET {event_endpoint}"
+            + (
+                f" or fetch the latest resource state via GET {safe_related_url}."
+                if safe_related_url
+                else " or fetch the related resource via related_object.url when present."
+            )
+        )
+        out: dict[str, Any] = {
+            "event_style": "thin",
+            "json_valid": True,
+            "event_object": obj_type if isinstance(obj_type, str) else None,
+            "event_id": safe_event_id or (event_id if isinstance(event_id, str) else None),
+            "event_type": event_type if isinstance(event_type, str) else None,
+            "livemode": parsed.get("livemode") if isinstance(parsed.get("livemode"), bool) else None,
+            "created": parsed.get("created"),
+            "context": parsed.get("context"),
+            "related_object": related_summary,
+            "thin_event_valid": len(issues) == 0,
+            "thin_event_issues": issues,
+            "retrieval": {
+                "event_endpoint": event_endpoint,
+                "related_object_url": safe_related_url,
+                "guidance": guidance,
+            },
+        }
+        return out
+
+    is_snapshot = (
+        obj_type == "event"
+        or has_snapshot_data
+        or (isinstance(event_id, str) and isinstance(event_type, str))
+    )
+    if is_snapshot:
+        out = {
+            "event_style": "snapshot",
+            "json_valid": True,
+        }
+        if isinstance(event_id, str):
+            out["event_id"] = event_id
+        if isinstance(event_type, str):
+            out["event_type"] = event_type
+        if isinstance(obj_type, str):
+            out["event_object"] = obj_type
+        return out
+
+    return {"event_style": "unknown", "json_valid": True}
+
+
+def fetch_v2_event(client: StripeClient, event_id: str) -> dict[str, Any]:
+    """Retrieve a full Stripe v2 thin event object via GET /v2/core/events/{id}."""
+    cleaned = (event_id or "").strip()
+    if not _SAFE_EVENT_ID_RE.fullmatch(cleaned):
+        raise StripeError(f"Invalid Stripe v2 event ID format: {cleaned!r}")
+    return client.request("GET", f"/v2/core/events/{cleaned}")
+
+
 def verify_stripe_webhook_signature(
     payload: str | bytes,
     signature_header: str,
@@ -64,6 +194,7 @@ def verify_stripe_webhook_signature(
     *,
     tolerance_seconds: int = 300,
     now_timestamp: int | None = None,
+    expected_style: str | None = None,
 ) -> dict[str, Any]:
     """Verify a Stripe-Signature header against raw payload bytes using constant-time HMAC-SHA256."""
     raw_bytes = payload.encode("utf-8") if isinstance(payload, str) else payload
@@ -112,14 +243,58 @@ def verify_stripe_webhook_signature(
             "tolerance_seconds": tolerance_seconds,
         }
 
-    return {
+    inspection = inspect_webhook_event_payload(raw_bytes)
+    style = inspection["event_style"]
+
+    if expected_style in ("thin", "snapshot") and style != expected_style:
+        return {
+            "ok": False,
+            "valid": False,
+            "reason": "unexpected_event_style",
+            "expected_style": expected_style,
+            "event_style": style,
+            "timestamp": timestamp,
+            "age_seconds": age_seconds,
+            "tolerance_seconds": tolerance_seconds,
+            "payload_sha256": hashlib.sha256(raw_bytes).hexdigest(),
+        }
+
+    if style == "thin" and expected_style == "thin" and not inspection.get("thin_event_valid", False):
+        return {
+            "ok": False,
+            "valid": False,
+            "reason": "invalid_thin_event_payload",
+            "event_style": style,
+            "thin_event_valid": False,
+            "thin_event_issues": inspection.get("thin_event_issues", []),
+            "timestamp": timestamp,
+            "age_seconds": age_seconds,
+            "tolerance_seconds": tolerance_seconds,
+            "payload_sha256": hashlib.sha256(raw_bytes).hexdigest(),
+        }
+
+    result: dict[str, Any] = {
         "ok": True,
         "valid": True,
         "timestamp": timestamp,
         "age_seconds": age_seconds,
         "tolerance_seconds": tolerance_seconds,
         "payload_sha256": hashlib.sha256(raw_bytes).hexdigest(),
+        "event_style": style,
     }
+    if "event_id" in inspection and inspection["event_id"] is not None:
+        result["event_id"] = inspection["event_id"]
+    if "event_type" in inspection and inspection["event_type"] is not None:
+        result["event_type"] = inspection["event_type"]
+    if style == "thin":
+        result["event_object"] = inspection.get("event_object")
+        result["livemode"] = inspection.get("livemode")
+        result["created"] = inspection.get("created")
+        result["related_object"] = inspection.get("related_object")
+        result["thin_event_valid"] = inspection.get("thin_event_valid", False)
+        result["thin_event_issues"] = inspection.get("thin_event_issues", [])
+        result["retrieval"] = inspection.get("retrieval")
+    return result
 
 
 def audit_webhooks(
@@ -297,7 +472,7 @@ def probe_unsigned_webhook_gate(url: str, *, timeout: int = 15) -> dict[str, Any
         data=b"{}",
         headers={
             "Content-Type": "application/json",
-            "User-Agent": "legends-stripe-webhook-gate-probe/0.1.2",
+            "User-Agent": f"legends-stripe-webhook-gate-probe/{__version__}",
         },
         method="POST",
     )
@@ -339,7 +514,7 @@ def _doh_lookup_detailed(name: str, record_type: str) -> dict[str, Any]:
     q = urllib.parse.urlencode({"name": name, "type": record_type})
     req = urllib.request.Request(
         f"https://cloudflare-dns.com/dns-query?{q}",
-        headers={"Accept": "application/dns-json", "User-Agent": "legends-stripe/0.1.0"},
+        headers={"Accept": "application/dns-json", "User-Agent": f"legends-stripe/{__version__}"},
     )
     opener = build_safe_opener()
     try:
@@ -373,7 +548,7 @@ def check_custom_domain(hostname: str) -> dict[str, Any]:
     https_status: int | None = None
     try:
         _, resolved_ips = resolve_public_https_host(host, resolve_dns=True)
-        req = urllib.request.Request(f"https://{host}/", headers={"User-Agent": "legends-stripe/0.1.2"}, method="GET")
+        req = urllib.request.Request(f"https://{host}/", headers={"User-Agent": f"legends-stripe/{__version__}"}, method="GET")
         opener = build_pinned_https_opener(resolved_ips[0] if resolved_ips else None)
         with opener.open(req, timeout=10) as resp:
             https_status = resp.status

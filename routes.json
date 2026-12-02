@@ -1,0 +1,594 @@
+{
+  "schema": "legends.routes/v1",
+  "module": "legends-stripe",
+  "version": "0.2.0",
+  "updated": "2026-12-02",
+  "api_base_url": "https://api.stripe.com",
+  "default_stripe_api_version": "2026-11-18.endive",
+  "api_version_opt_out": "STRIPE_API_VERSION=account",
+  "stripe_cli_reference_version": "1.55.17",
+  "safety_policy": {
+    "preview_first_confirm_flag": "--apply --confirm-plan <plan_sha256>",
+    "live_mode_extra_flag": "--live",
+    "secret_redaction": true,
+    "redirects_disabled": true,
+    "ambient_mcp": false
+  },
+  "routes": [
+    {
+      "id": "doctor",
+      "command": "doctor",
+      "surface": "cli",
+      "api_lane": "stripe_v1_rest",
+      "safety_class": "offline_read_or_live_read",
+      "mutating": false,
+      "preview_first": false,
+      "requires_confirm_plan": false,
+      "requires_live_flag": false,
+      "cost_risk": "$0_offline_or_read",
+      "endpoints": [
+        {
+          "method": "GET",
+          "path": "/v1/account",
+          "condition": "--live"
+        }
+      ],
+      "description": "Verify Python 3.11+, key classification, knowledge pack integrity, effective Stripe-Version pin, and optional live /v1/account connectivity."
+    },
+    {
+      "id": "resources",
+      "command": "resources",
+      "surface": "cli",
+      "api_lane": "offline",
+      "safety_class": "offline_read",
+      "mutating": false,
+      "preview_first": false,
+      "requires_confirm_plan": false,
+      "requires_live_flag": false,
+      "cost_risk": "$0_offline",
+      "endpoints": [],
+      "description": "List verified knowledge pack runbooks, templates, and code blueprints offline."
+    },
+    {
+      "id": "telemetry",
+      "command": "telemetry",
+      "surface": "cli",
+      "api_lane": "stripe_v1_rest",
+      "safety_class": "api_read",
+      "mutating": false,
+      "preview_first": false,
+      "requires_confirm_plan": false,
+      "requires_live_flag": false,
+      "cost_risk": "$0_read",
+      "endpoints": [
+        {
+          "method": "GET",
+          "path": "/v1/account"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/balance"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/balance_transactions"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/charges"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/payouts"
+        }
+      ],
+      "description": "Reconcile account balance, Gross Revenue, Stripe Drag fees, revenue streams, and Net Retained Cash to the exact cent."
+    },
+    {
+      "id": "catalog-audit",
+      "command": "catalog-audit",
+      "surface": "cli",
+      "api_lane": "stripe_v1_rest",
+      "safety_class": "api_read",
+      "mutating": false,
+      "preview_first": false,
+      "requires_confirm_plan": false,
+      "requires_live_flag": false,
+      "cost_risk": "$0_read",
+      "endpoints": [
+        {
+          "method": "GET",
+          "path": "/v1/products"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/prices"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/payment_links"
+        }
+      ],
+      "description": "Audit Products, Prices, and Payment Links for field limits, orphans, duplicates, and missing lookup_keys."
+    },
+    {
+      "id": "catalog-export",
+      "command": "catalog-export",
+      "surface": "cli",
+      "api_lane": "stripe_v1_rest",
+      "safety_class": "api_read",
+      "mutating": false,
+      "preview_first": false,
+      "requires_confirm_plan": false,
+      "requires_live_flag": false,
+      "cost_risk": "$0_read",
+      "endpoints": [
+        {
+          "method": "GET",
+          "path": "/v1/products"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/prices"
+        }
+      ],
+      "description": "Export active Products and Prices into a portable stripe-catalog-spec/v1 JSON document."
+    },
+    {
+      "id": "price-map",
+      "command": "price-map",
+      "surface": "cli",
+      "api_lane": "stripe_v1_rest",
+      "safety_class": "api_read",
+      "mutating": false,
+      "preview_first": false,
+      "requires_confirm_plan": false,
+      "requires_live_flag": false,
+      "cost_risk": "$0_read",
+      "endpoints": [
+        {
+          "method": "GET",
+          "path": "/v1/products"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/prices"
+        }
+      ],
+      "description": "Map active Stripe Products and Prices into JSON, .env lines, or TypeScript constants."
+    },
+    {
+      "id": "env-audit",
+      "command": "env-audit",
+      "surface": "cli",
+      "api_lane": "stripe_v1_rest",
+      "safety_class": "offline_read_or_live_read",
+      "mutating": false,
+      "preview_first": false,
+      "requires_confirm_plan": false,
+      "requires_live_flag": false,
+      "cost_risk": "$0_offline_or_read",
+      "endpoints": [
+        {
+          "method": "GET",
+          "path": "/v1/prices/{id}",
+          "condition": "--live"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/products/{id}",
+          "condition": "--live"
+        }
+      ],
+      "description": "Audit a project .env file for Stripe test/live key parity, empty variables, and optional live Price/Product verification."
+    },
+    {
+      "id": "ladder-plan",
+      "command": "ladder-plan",
+      "surface": "cli",
+      "api_lane": "offline",
+      "safety_class": "offline_plan",
+      "mutating": false,
+      "preview_first": false,
+      "requires_confirm_plan": false,
+      "requires_live_flag": false,
+      "cost_risk": "$0_offline",
+      "endpoints": [],
+      "description": "Generate a validated stripe-catalog-spec/v1 tiered or exponential price ladder offline."
+    },
+    {
+      "id": "catalog-diff",
+      "command": "catalog-diff",
+      "surface": "cli",
+      "api_lane": "stripe_v1_rest",
+      "safety_class": "api_read",
+      "mutating": false,
+      "preview_first": false,
+      "requires_confirm_plan": false,
+      "requires_live_flag": false,
+      "cost_risk": "$0_read",
+      "endpoints": [
+        {
+          "method": "GET",
+          "path": "/v1/products"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/prices"
+        }
+      ],
+      "description": "Compare a stripe-catalog-spec/v1 JSON file against active Products and Prices in the target Stripe account."
+    },
+    {
+      "id": "catalog-sync",
+      "command": "catalog-sync",
+      "surface": "cli",
+      "api_lane": "stripe_v1_rest",
+      "safety_class": "preview_first_mutation",
+      "mutating": true,
+      "preview_first": true,
+      "requires_confirm_plan": true,
+      "requires_live_flag": true,
+      "idempotent": true,
+      "cost_risk": "live_write_catalog",
+      "endpoints": [
+        {
+          "method": "GET",
+          "path": "/v1/products"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/prices"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/products",
+          "condition": "--apply --confirm-plan"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/products/{id}",
+          "condition": "--apply --confirm-plan"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/prices",
+          "condition": "--apply --confirm-plan"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/prices/{id}",
+          "condition": "--apply --confirm-plan"
+        }
+      ],
+      "description": "Preview-first idempotent creation of missing Products and Prices from a stripe-catalog-spec/v1 document with readback."
+    },
+    {
+      "id": "product-upsert",
+      "command": "product-upsert",
+      "surface": "cli",
+      "api_lane": "stripe_v1_rest",
+      "safety_class": "preview_first_mutation",
+      "mutating": true,
+      "preview_first": true,
+      "requires_confirm_plan": true,
+      "requires_live_flag": true,
+      "idempotent": true,
+      "cost_risk": "live_write_catalog",
+      "endpoints": [
+        {
+          "method": "GET",
+          "path": "/v1/prices",
+          "condition": "--product-id --inactive"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/prices/{id}",
+          "condition": "--apply --confirm-plan --inactive"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/products",
+          "condition": "--apply --confirm-plan"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/products/{id}",
+          "condition": "--apply --confirm-plan --product-id"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/products/{id}",
+          "condition": "--apply --confirm-plan"
+        }
+      ],
+      "description": "Preview-first create, update, or archive a Stripe Product with cascading child-price deactivation on --inactive."
+    },
+    {
+      "id": "checkout-canary",
+      "command": "checkout-canary",
+      "surface": "cli",
+      "api_lane": "stripe_v1_rest",
+      "safety_class": "preview_first_mutation",
+      "mutating": true,
+      "preview_first": true,
+      "requires_confirm_plan": true,
+      "requires_live_flag": true,
+      "idempotent": true,
+      "cost_risk": "live_write_zero_charge_disposable",
+      "endpoints": [
+        {
+          "method": "POST",
+          "path": "/v1/checkout/sessions",
+          "condition": "--apply --confirm-plan"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/checkout/sessions/{id}",
+          "condition": "--apply --confirm-plan"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/checkout/sessions/{id}/expire",
+          "condition": "--apply --confirm-plan"
+        }
+      ],
+      "description": "Preview-first disposable zero-charge Checkout Session canary (create, readback hosted URL, immediately expire)."
+    },
+    {
+      "id": "subscription-radar",
+      "command": "subscription-radar",
+      "surface": "cli",
+      "api_lane": "stripe_v1_rest",
+      "safety_class": "api_read",
+      "mutating": false,
+      "preview_first": false,
+      "requires_confirm_plan": false,
+      "requires_live_flag": false,
+      "cost_risk": "$0_read",
+      "endpoints": [
+        {
+          "method": "GET",
+          "path": "/v1/subscriptions"
+        }
+      ],
+      "description": "Scan subscriptions for normalized MRR, past_due dunning risk, pending cancellations, and duplicate active billing."
+    },
+    {
+      "id": "invoice-radar",
+      "command": "invoice-radar",
+      "surface": "cli",
+      "api_lane": "stripe_v1_rest",
+      "safety_class": "api_read",
+      "mutating": false,
+      "preview_first": false,
+      "requires_confirm_plan": false,
+      "requires_live_flag": false,
+      "cost_risk": "$0_read",
+      "endpoints": [
+        {
+          "method": "GET",
+          "path": "/v1/invoices"
+        }
+      ],
+      "description": "Scan standalone B2B send_invoice receivables, overdue aging, draft orphans, custom-field limits, and scheduled-payment governance."
+    },
+    {
+      "id": "invoice-create",
+      "command": "invoice-create",
+      "surface": "cli",
+      "api_lane": "stripe_v1_rest",
+      "safety_class": "preview_first_mutation",
+      "mutating": true,
+      "preview_first": true,
+      "requires_confirm_plan": true,
+      "requires_live_flag": true,
+      "idempotent": true,
+      "cost_risk": "live_write_financial_receivable",
+      "endpoints": [
+        {
+          "method": "POST",
+          "path": "/v1/customers",
+          "condition": "--apply --confirm-plan (when --customer-id omitted)"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/invoices",
+          "condition": "--apply --confirm-plan"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/invoiceitems",
+          "condition": "--apply --confirm-plan"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/invoices/{id}/finalize",
+          "condition": "--apply --confirm-plan"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/invoices/{id}",
+          "condition": "--apply --confirm-plan"
+        }
+      ],
+      "description": "Preview-first 4-step orphan-free B2B Hosted Invoice creation (Customer -> Draft -> Bound InvoiceItem -> Finalize + Readback)."
+    },
+    {
+      "id": "invoice-void",
+      "command": "invoice-void",
+      "surface": "cli",
+      "api_lane": "stripe_v1_rest",
+      "safety_class": "preview_first_mutation",
+      "mutating": true,
+      "preview_first": true,
+      "requires_confirm_plan": true,
+      "requires_live_flag": true,
+      "idempotent": true,
+      "cost_risk": "live_write_financial_receivable",
+      "endpoints": [
+        {
+          "method": "POST",
+          "path": "/v1/invoices/{id}/void",
+          "condition": "--apply --confirm-plan"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/invoices/{id}",
+          "condition": "--apply --confirm-plan"
+        }
+      ],
+      "description": "Preview-first void of an open Stripe invoice with readback verification."
+    },
+    {
+      "id": "webhook-audit",
+      "command": "webhook-audit",
+      "surface": "cli",
+      "api_lane": "stripe_v1_rest",
+      "safety_class": "api_read",
+      "mutating": false,
+      "preview_first": false,
+      "requires_confirm_plan": false,
+      "requires_live_flag": false,
+      "cost_risk": "$0_read",
+      "endpoints": [
+        {
+          "method": "GET",
+          "path": "/v1/webhook_endpoints"
+        }
+      ],
+      "description": "Audit registered webhook endpoints for the 5-event Soft-Land Subscription Lifecycle contract and duplicate URLs."
+    },
+    {
+      "id": "webhook-upsert",
+      "command": "webhook-upsert",
+      "surface": "cli",
+      "api_lane": "stripe_v1_rest",
+      "safety_class": "preview_first_mutation",
+      "mutating": true,
+      "preview_first": true,
+      "requires_confirm_plan": true,
+      "requires_live_flag": true,
+      "idempotent": true,
+      "cost_risk": "live_write_webhook",
+      "endpoints": [
+        {
+          "method": "POST",
+          "path": "/v1/webhook_endpoints",
+          "condition": "--apply --confirm-plan"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/webhook_endpoints/{id}",
+          "condition": "--apply --confirm-plan --endpoint-id"
+        }
+      ],
+      "description": "Preview-first create or update a Stripe webhook endpoint with SSRF host validation."
+    },
+    {
+      "id": "webhook-probe",
+      "command": "webhook-probe",
+      "surface": "cli",
+      "api_lane": "external_https",
+      "safety_class": "external_probe_read",
+      "mutating": false,
+      "preview_first": false,
+      "requires_confirm_plan": false,
+      "requires_live_flag": false,
+      "cost_risk": "$0_read",
+      "endpoints": [
+        {
+          "method": "POST",
+          "path": "<target_public_https_webhook_url>",
+          "note": "Sends unsigned {} payload with pinned-IP TLS and expects HTTP 400/401/403 rejection."
+        }
+      ],
+      "description": "Probe a deployed HTTPS webhook route with an unsigned POST {} to confirm signature rejection."
+    },
+    {
+      "id": "sign-webhook",
+      "command": "sign-webhook",
+      "surface": "cli",
+      "api_lane": "offline",
+      "safety_class": "offline_crypto",
+      "mutating": false,
+      "preview_first": false,
+      "requires_confirm_plan": false,
+      "requires_live_flag": false,
+      "cost_risk": "$0_offline",
+      "endpoints": [],
+      "description": "Generate an offline HMAC-SHA256 Stripe-Signature header (t=...,v1=...) without placing secrets on CLI argv."
+    },
+    {
+      "id": "verify-webhook",
+      "command": "verify-webhook",
+      "surface": "cli",
+      "api_lane": "offline",
+      "safety_class": "offline_crypto",
+      "mutating": false,
+      "preview_first": false,
+      "requires_confirm_plan": false,
+      "requires_live_flag": false,
+      "cost_risk": "$0_offline",
+      "endpoints": [],
+      "description": "Verify Stripe-Signature HMAC-SHA256 in constant time for both classic v1 snapshot payloads and v2 thin event_notification payloads (surfacing related_object and /v2/core/events/{id} retrieval guidance)."
+    },
+    {
+      "id": "custom-domain-check",
+      "command": "custom-domain-check",
+      "surface": "cli",
+      "api_lane": "external_https",
+      "safety_class": "external_probe_read",
+      "mutating": false,
+      "preview_first": false,
+      "requires_confirm_plan": false,
+      "requires_live_flag": false,
+      "cost_risk": "$0_read",
+      "endpoints": [
+        {
+          "method": "GET",
+          "path": "https://cloudflare-dns.com/dns-query"
+        },
+        {
+          "method": "GET",
+          "path": "https://<hostname>/"
+        }
+      ],
+      "description": "Verify public DoH CNAME (hosted-checkout.stripecdn.com), _acme-challenge TXT, and HTTPS status for a Stripe custom payment domain."
+    },
+    {
+      "id": "blueprint",
+      "command": "blueprint",
+      "surface": "cli",
+      "api_lane": "offline",
+      "safety_class": "offline_read",
+      "mutating": false,
+      "preview_first": false,
+      "requires_confirm_plan": false,
+      "requires_live_flag": false,
+      "cost_risk": "$0_offline",
+      "endpoints": [],
+      "description": "List or export production server blueprints (astro-checkout, astro-webhook, astro-portal, astro-b2b-invoice, python-webhook) offline."
+    },
+    {
+      "id": "v2-event-retrieve",
+      "command": null,
+      "python_function": "legends_stripe.webhooks.fetch_v2_event",
+      "surface": "python_api",
+      "api_lane": "stripe_v2_rest",
+      "safety_class": "api_read",
+      "mutating": false,
+      "preview_first": false,
+      "requires_confirm_plan": false,
+      "requires_live_flag": false,
+      "cost_risk": "$0_read",
+      "endpoints": [
+        {
+          "method": "GET",
+          "path": "/v2/core/events/{id}"
+        }
+      ],
+      "description": "Optional Stripe v2 thin-event retrieval helper for fetching full event data after verify-webhook validates a thin event_notification."
+    }
+  ]
+}

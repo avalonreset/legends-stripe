@@ -16,6 +16,7 @@ MIRROR_FILES = [
     "AGENTS.md",
     "SECURITY.md",
     "CHANGELOG.md",
+    "routes.json",
     ".legends-module",
     ".legends-router-pin",
 ]

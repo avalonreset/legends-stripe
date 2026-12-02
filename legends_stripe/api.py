@@ -21,11 +21,14 @@ from typing import Any
 from . import __version__
 
 DEFAULT_BASE_URL = "https://api.stripe.com"
+DEFAULT_STRIPE_API_VERSION = "2026-11-18.endive"
+ACCOUNT_API_VERSION_OPT_OUT = "account"
 ALLOWED_HOSTS = {"api.stripe.com"}
 FORBIDDEN_STATEMENT_CHARS = set("<>\\'\"*")
 MAX_FILE_BYTES = 1024 * 1024
 MAX_RESPONSE_BYTES = 10 * 1024 * 1024
 STRIPE_ID_RE = re.compile(r"^[a-z]{2,10}_[A-Za-z0-9_]{1,120}$")
+_HEADER_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
 _SECRET_SCRUB_RE = re.compile(r"\b(?:sk_live_|sk_test_|rk_live_|rk_test_|whsec_)[A-Za-z0-9_]+")
 _CGNAT_NET = ipaddress.ip_network("100.64.0.0/10")
 
@@ -294,7 +297,62 @@ def load_dotenv_file(path: str | Path) -> dict[str, str]:
     return values
 
 
-def resolve_credentials(env_file: str | Path | None = None) -> dict[str, Any]:
+def resolve_api_version(
+    cli_override: str | None = None,
+    *,
+    env_value: str | None = None,
+) -> dict[str, Any]:
+    """Resolve effective Stripe-Version header and provenance (default_pin, env, cli, or account opt-out)."""
+    raw_cli = (cli_override or "").strip() if cli_override is not None else ""
+    raw_env = (env_value or "").strip() if env_value is not None else ""
+
+    if raw_cli:
+        if _HEADER_CONTROL_RE.search(raw_cli):
+            raise StripeError("Invalid --api-version value: control characters are not allowed.")
+        if raw_cli.lower() == ACCOUNT_API_VERSION_OPT_OUT:
+            return {
+                "api_version": None,
+                "source": "account",
+                "raw": raw_cli,
+                "default_pin": DEFAULT_STRIPE_API_VERSION,
+            }
+        return {
+            "api_version": raw_cli,
+            "source": "cli",
+            "raw": raw_cli,
+            "default_pin": DEFAULT_STRIPE_API_VERSION,
+        }
+
+    if raw_env:
+        if _HEADER_CONTROL_RE.search(raw_env):
+            raise StripeError("Invalid STRIPE_API_VERSION value: control characters are not allowed.")
+        if raw_env.lower() == ACCOUNT_API_VERSION_OPT_OUT:
+            return {
+                "api_version": None,
+                "source": "account",
+                "raw": raw_env,
+                "default_pin": DEFAULT_STRIPE_API_VERSION,
+            }
+        return {
+            "api_version": raw_env,
+            "source": "env",
+            "raw": raw_env,
+            "default_pin": DEFAULT_STRIPE_API_VERSION,
+        }
+
+    return {
+        "api_version": DEFAULT_STRIPE_API_VERSION,
+        "source": "default_pin",
+        "raw": None,
+        "default_pin": DEFAULT_STRIPE_API_VERSION,
+    }
+
+
+def resolve_credentials(
+    env_file: str | Path | None = None,
+    *,
+    api_version_override: str | None = None,
+) -> dict[str, Any]:
     """Resolve Stripe configuration from environment variables or an explicit --env-file."""
     source = dict(os.environ)
     if env_file:
@@ -305,7 +363,8 @@ def resolve_credentials(env_file: str | Path | None = None) -> dict[str, Any]:
     secret_key = (source.get("STRIPE_SECRET_KEY") or source.get("STRIPE_API_KEY") or "").strip()
     publishable_key = (source.get("STRIPE_PUBLISHABLE_KEY") or "").strip()
     webhook_secret = (source.get("STRIPE_WEBHOOK_SECRET") or "").strip()
-    api_version = (source.get("STRIPE_API_VERSION") or "").strip()
+    env_api_version = (source.get("STRIPE_API_VERSION") or "").strip()
+    ver_info = resolve_api_version(api_version_override, env_value=env_api_version or None)
     stripe_account = (source.get("STRIPE_ACCOUNT") or "").strip()
     base_url = (source.get("STRIPE_BASE_URL") or DEFAULT_BASE_URL).strip().rstrip("/")
     info = classify_key(secret_key)
@@ -313,7 +372,10 @@ def resolve_credentials(env_file: str | Path | None = None) -> dict[str, Any]:
         "secret_key": secret_key,
         "publishable_key": publishable_key,
         "webhook_secret": webhook_secret,
-        "api_version": api_version or None,
+        "api_version": ver_info["api_version"],
+        "api_version_source": ver_info["source"],
+        "api_version_raw": ver_info["raw"],
+        "default_api_version": DEFAULT_STRIPE_API_VERSION,
         "stripe_account": stripe_account or None,
         "base_url": base_url,
         "key_info": info,
@@ -486,7 +548,8 @@ class StripeClient:
         secret_key: str,
         *,
         base_url: str = DEFAULT_BASE_URL,
-        api_version: str | None = None,
+        api_version: str | None = DEFAULT_STRIPE_API_VERSION,
+        api_version_source: str | None = None,
         stripe_account: str | None = None,
         timeout: int = 30,
         allow_loopback_http: bool = False,
@@ -511,7 +574,23 @@ class StripeClient:
         self.key_info = info
         self.mode = info["mode"]
         self.base_url = base_url.rstrip("/")
-        self.api_version = api_version
+        if api_version is None or str(api_version).strip().lower() == ACCOUNT_API_VERSION_OPT_OUT:
+            self.api_version: str | None = None
+            self.api_version_source = api_version_source or "account"
+        else:
+            cleaned_ver = str(api_version).strip()
+            if not cleaned_ver:
+                self.api_version = DEFAULT_STRIPE_API_VERSION
+                self.api_version_source = api_version_source or "default_pin"
+            else:
+                if _HEADER_CONTROL_RE.search(cleaned_ver):
+                    raise StripeError("Invalid Stripe api_version: control characters are not allowed.")
+                self.api_version = cleaned_ver
+                self.api_version_source = (
+                    api_version_source
+                    if api_version_source
+                    else ("default_pin" if cleaned_ver == DEFAULT_STRIPE_API_VERSION else "override")
+                )
         self.stripe_account = stripe_account
         self.timeout = timeout
 

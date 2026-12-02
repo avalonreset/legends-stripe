@@ -28,6 +28,21 @@ legends-stripe env-audit --target-env .env --live
 3. **Empty Stripe Variables**: Flags any `*STRIPE*` variable with an empty value.
 4. **Live Price and Product Verification (`--live`)**: Queries each `price_...` and `prod_...` ID against the configured Stripe account and confirms that the resource exists in that mode, `price.active` is `true`, and `product.active` is `true`.
 
+## API Version Pinning (`Stripe-Version`)
+
+`legends-stripe` pins `Stripe-Version: 2026-11-18.endive` by default so breaking Stripe release trains never alter response shapes silently.
+
+- Inspect the active version and source (`default_pin`, `env`, `cli`, or `account`) via `legends-stripe doctor` or `legends-stripe doctor --live`.
+- Override for a single run with `--api-version <version>` or in `.env` via `STRIPE_API_VERSION=<version>`.
+- Opt out to the Stripe account Workbench default by setting `STRIPE_API_VERSION=account` or passing `--api-version account`.
+
+## Stripe MCP Agent-Key Cutoff (`2027-01-11`) and Legacy Deprecations
+
+`legends-stripe` intentionally calls Stripe REST endpoints directly rather than relying on ambient MCP. For separate operator workflows that connect to Stripe's official hosted MCP (`https://mcp.stripe.com`):
+
+- **Official `2027-01-11` cutoff**: Starting January 11, 2027, Stripe MCP stops accepting full-access secret keys (`sk_...`) and non-agent restricted API keys (`rk_...`), returning HTTP `401` with an OAuth discovery challenge. Authorize an **Agent API key** (via Stripe Dashboard > Developers > API keys > "Authorizing agent access to your account") or reconnect via OAuth before `2027-01-11`.
+- **Deprecated legacy packages**: `stripe/agent-toolkit` is frozen at `ai-packages-final`; `@stripe/agent-toolkit`, `stripe-agent-toolkit`, `@stripe/mcp`, `@stripe/ai-sdk`, and `@stripe/token-meter` are deprecated with no further security fixes.
+
 ## Related Runbooks
 
 - [Index](index.md)

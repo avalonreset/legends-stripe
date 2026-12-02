@@ -50,12 +50,14 @@ def scan_subscription_radar(
             cust_name = None
 
         items_data = ((sub.get("items") or {}).get("data")) or []
-        first_price = (items_data[0].get("price") or {}) if items_data else {}
+        first_item = items_data[0] if items_data else {}
+        first_price = (first_item.get("price") or {}) if first_item else {}
         unit_amount = int(first_price.get("unit_amount") or 0)
         currency = (first_price.get("currency") or sub.get("currency") or "usd").lower()
         rec = first_price.get("recurring") or {}
         interval = rec.get("interval")
         interval_count = int(rec.get("interval_count") or 1)
+        period_end = sub.get("current_period_end") or first_item.get("current_period_end")
 
         summary_row = {
             "subscription_id": sub.get("id"),
@@ -69,7 +71,7 @@ def scan_subscription_radar(
             "interval": interval,
             "interval_count": interval_count,
             "cancel_at_period_end": bool(sub.get("cancel_at_period_end")),
-            "current_period_end": ts_to_iso(sub.get("current_period_end")),
+            "current_period_end": ts_to_iso(period_end),
         }
 
         if status in ("active", "trialing", "past_due"):

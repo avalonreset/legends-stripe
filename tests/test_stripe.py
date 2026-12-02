@@ -3,17 +3,22 @@ from __future__ import annotations
 
 import io
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
 
+from legends_stripe import __version__
 from legends_stripe.api import (
+    DEFAULT_STRIPE_API_VERSION,
     StripeClient,
     StripeError,
     classify_key,
     encode_stripe_form,
     flatten_stripe_params,
+    resolve_api_version,
+    resolve_credentials,
     scrub_secrets,
     validate_metadata,
     validate_price_fields,
@@ -32,9 +37,12 @@ from legends_stripe.catalog import (
     sync_catalog_spec,
     upsert_product,
 )
-from legends_stripe.cli import main as cli_main
+from legends_stripe.cli import build_parser, main as cli_main
 from legends_stripe.env_tools import audit_env_file, build_price_map
 from legends_stripe.invoices import (
+    MAX_INVOICE_CUSTOM_FIELDS,
+    MAX_INVOICE_CUSTOM_FIELD_NAME_LEN,
+    MAX_INVOICE_CUSTOM_FIELD_VALUE_LEN,
     create_b2b_invoice,
     parse_custom_field_specs,
     scan_invoice_radar,
@@ -44,9 +52,19 @@ from legends_stripe.invoices import (
 )
 from legends_stripe.resources import resolve as resolve_resources, status as resources_status
 from legends_stripe.subscriptions import scan_subscription_radar
-from legends_stripe.telemetry import build_treasury_telemetry, render_telemetry_markdown
+from legends_stripe.telemetry import (
+    STRIPE_BILLING_PAYG_FEE_PCT,
+    STRIPE_CARD_STANDARD_FEE_PCT,
+    STRIPE_CARD_STANDARD_FIXED_CENTS,
+    STRIPE_INVOICING_PLUS_FEE_PCT,
+    STRIPE_INVOICING_STARTER_FEE_PCT,
+    build_treasury_telemetry,
+    render_telemetry_markdown,
+)
 from legends_stripe.webhooks import (
     audit_webhooks,
+    fetch_v2_event,
+    inspect_webhook_event_payload,
     probe_unsigned_webhook_gate,
     sign_stripe_webhook_payload,
     upsert_webhook_endpoint,
@@ -525,16 +543,26 @@ class ResourcesAndReleaseHygieneTests(unittest.TestCase):
             classify_fn(raw_body, "t=not_an_int,v1=deadbeef", "whsec_new_key")
 
     def test_b2b_invoice_radar_create_void_and_blueprint(self) -> None:
-        # 1. Custom field validation (max 4 fields, max 30 chars each, no padded overflow or extra keys)
+        # 1. Custom field validation (2026-11-18.endive: max 4 fields, name <= 40 chars, value <= 140 chars)
+        self.assertEqual(MAX_INVOICE_CUSTOM_FIELDS, 4)
+        self.assertEqual(MAX_INVOICE_CUSTOM_FIELD_NAME_LEN, 40)
+        self.assertEqual(MAX_INVOICE_CUSTOM_FIELD_VALUE_LEN, 140)
         self.assertEqual(
             validate_invoice_custom_fields([{"name": "Invoice Reference", "value": "INV-2026-11-001"}]),
             [],
         )
-        self.assertTrue(
-            validate_invoice_custom_fields([{"name": "X" * 31, "value": "OK"}]),
+        self.assertEqual(
+            validate_invoice_custom_fields([{"name": "N" * 40, "value": "V" * 140}]),
+            [],
         )
         self.assertTrue(
-            validate_invoice_custom_fields([{"name": "  " + ("A" * 29), "value": "OK"}]),
+            validate_invoice_custom_fields([{"name": "X" * 41, "value": "OK"}]),
+        )
+        self.assertTrue(
+            validate_invoice_custom_fields([{"name": "OK", "value": "Y" * 141}]),
+        )
+        self.assertTrue(
+            validate_invoice_custom_fields([{"name": "  " + ("A" * 39), "value": "OK"}]),
         )
         self.assertTrue(
             validate_invoice_custom_fields([{"name": "OK", "value": "OK", "extra": "bad"}]),
@@ -686,6 +714,310 @@ class ResourcesAndReleaseHygieneTests(unittest.TestCase):
         self.assertIn("send_invoice", b2b_bp["code"])
         self.assertIn("STRIPE_B2B_INVOICE_TOKEN", b2b_bp["code"])
         self.assertIn("timingSafeEqual", b2b_bp["code"])
+        self.assertIn(DEFAULT_STRIPE_API_VERSION, b2b_bp["code"])
+
+
+class EndivePinThinWebhookAndRoutesTests(unittest.TestCase):
+    def test_default_stripe_version_header_and_account_opt_out(self) -> None:
+        self.assertEqual(DEFAULT_STRIPE_API_VERSION, "2026-11-18.endive")
+
+        captured_headers: list[dict[str, str]] = []
+
+        class _FakeResponse:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, _n: int = -1) -> bytes:
+                return b'{"id":"acct_1PinTest","default_currency":"usd","charges_enabled":true,"payouts_enabled":true}'
+
+        class _FakeOpener:
+            def open(self, req, timeout: int = 30):
+                captured_headers.append({k.lower(): v for k, v in req.header_items()})
+                return _FakeResponse()
+
+        # 1. Default pin sends Stripe-Version: 2026-11-18.endive
+        default_client = StripeClient("sk_test_fake1234567890")
+        self.assertEqual(default_client.api_version, "2026-11-18.endive")
+        self.assertEqual(default_client.api_version_source, "default_pin")
+        with patch("legends_stripe.api.build_safe_opener", return_value=_FakeOpener()):
+            default_client.request("GET", "/v1/account")
+        self.assertEqual(captured_headers[-1].get("stripe-version"), "2026-11-18.endive")
+
+        # 2. Account opt-out omits Stripe-Version header
+        acct_client = StripeClient("sk_test_fake1234567890", api_version="account")
+        self.assertIsNone(acct_client.api_version)
+        self.assertEqual(acct_client.api_version_source, "account")
+        with patch("legends_stripe.api.build_safe_opener", return_value=_FakeOpener()):
+            acct_client.request("GET", "/v1/account")
+        self.assertNotIn("stripe-version", captured_headers[-1])
+
+        # 3. Env var override and account opt-out in resolve_credentials + doctor / doctor --live
+        with patch.dict(os.environ, {"STRIPE_SECRET_KEY": "sk_test_fake1234567890"}, clear=False):
+            os.environ.pop("STRIPE_API_VERSION", None)
+            creds_def = resolve_credentials()
+            self.assertEqual(creds_def["api_version"], "2026-11-18.endive")
+            self.assertEqual(creds_def["api_version_source"], "default_pin")
+
+            buf = io.StringIO()
+            with patch("sys.stdout", buf), patch("legends_stripe.api.build_safe_opener", return_value=_FakeOpener()):
+                rc = cli_main(["doctor", "--live"])
+            self.assertEqual(rc, 0)
+            doc_live = json.loads(buf.getvalue())
+            self.assertEqual(doc_live["api_version"]["effective"], "2026-11-18.endive")
+            self.assertEqual(doc_live["api_version"]["source"], "default_pin")
+            self.assertTrue(doc_live["api_version"]["sends_stripe_version_header"])
+            self.assertEqual(doc_live["live_account"]["api_version"], "2026-11-18.endive")
+            self.assertEqual(doc_live["live_account"]["api_version_source"], "default_pin")
+
+        with patch.dict(os.environ, {"STRIPE_API_VERSION": "2025-03-31.basil"}, clear=False):
+            buf_env = io.StringIO()
+            with patch("sys.stdout", buf_env):
+                rc_env = cli_main(["doctor"])
+            self.assertEqual(rc_env, 0)
+            doc_env = json.loads(buf_env.getvalue())
+            self.assertEqual(doc_env["api_version"]["effective"], "2025-03-31.basil")
+            self.assertEqual(doc_env["api_version"]["source"], "env")
+
+        with patch.dict(os.environ, {"STRIPE_API_VERSION": "account"}, clear=False):
+            buf_acc = io.StringIO()
+            with patch("sys.stdout", buf_acc):
+                rc_acc = cli_main(["doctor"])
+            self.assertEqual(rc_acc, 0)
+            doc_acc = json.loads(buf_acc.getvalue())
+            self.assertIsNone(doc_acc["api_version"]["effective"])
+            self.assertEqual(doc_acc["api_version"]["source"], "account")
+            self.assertFalse(doc_acc["api_version"]["sends_stripe_version_header"])
+
+        # 4. Control character injection rejected
+        with self.assertRaises(StripeError):
+            resolve_api_version("2026-11-18.endive\r\nX-Injected: 1")
+
+    def test_v2_thin_event_webhook_verification_and_snapshot_compat(self) -> None:
+        secret = "whsec_thin_unit_test_secret"
+        thin_payload = json.dumps(
+            {
+                "id": "evt_test_65UIRNU7G1XbhCfOim416",
+                "object": "v2.core.event",
+                "type": "v2.core.account.updated",
+                "livemode": False,
+                "created": "2026-11-20T12:00:00.000Z",
+                "context": None,
+                "related_object": {
+                    "id": "acct_1T93Q4Pmpb34Vto6",
+                    "type": "v2.core.account",
+                    "url": "/v2/core/accounts/acct_1T93Q4Pmpb34Vto6",
+                },
+            }
+        )
+        signed = sign_stripe_webhook_payload(thin_payload, secret, timestamp=1763640000)
+
+        verified = verify_stripe_webhook_signature(
+            thin_payload,
+            signed["stripe_signature"],
+            secret,
+            tolerance_seconds=300,
+            now_timestamp=1763640050,
+        )
+        self.assertTrue(verified["ok"])
+        self.assertTrue(verified["valid"])
+        self.assertEqual(verified["event_style"], "thin")
+        self.assertTrue(verified["thin_event_valid"])
+        self.assertEqual(verified["event_id"], "evt_test_65UIRNU7G1XbhCfOim416")
+        self.assertEqual(verified["event_type"], "v2.core.account.updated")
+        self.assertEqual(verified["related_object"]["id"], "acct_1T93Q4Pmpb34Vto6")
+        self.assertEqual(verified["retrieval"]["event_endpoint"], "/v2/core/events/evt_test_65UIRNU7G1XbhCfOim416")
+        self.assertIn("/v2/core/events/evt_test_65UIRNU7G1XbhCfOim416", verified["retrieval"]["guidance"])
+
+        # CLI verify-webhook --event-style thin and mismatch rejection
+        with tempfile.TemporaryDirectory() as tmp:
+            pfile = Path(tmp) / "thin.json"
+            sfile = Path(tmp) / "whsec.txt"
+            pfile.write_text(thin_payload, encoding="utf-8")
+            sfile.write_text(secret, encoding="utf-8")
+
+            buf_ok = io.StringIO()
+            with patch("sys.stdout", buf_ok):
+                rc_ok = cli_main(
+                    [
+                        "verify-webhook",
+                        "--payload",
+                        f"@{pfile}",
+                        "--signature",
+                        signed["stripe_signature"],
+                        "--secret",
+                        f"@{sfile}",
+                        "--event-style",
+                        "thin",
+                        "--now",
+                        "1763640050",
+                    ]
+                )
+            self.assertEqual(rc_ok, 0)
+            cli_out = json.loads(buf_ok.getvalue())
+            self.assertEqual(cli_out["event_style"], "thin")
+            self.assertEqual(cli_out["retrieval"]["event_endpoint"], "/v2/core/events/evt_test_65UIRNU7G1XbhCfOim416")
+
+            buf_wrong = io.StringIO()
+            with patch("sys.stdout", buf_wrong):
+                rc_wrong = cli_main(
+                    [
+                        "verify-webhook",
+                        "--payload",
+                        f"@{pfile}",
+                        "--signature",
+                        signed["stripe_signature"],
+                        "--secret",
+                        f"@{sfile}",
+                        "--event-style",
+                        "snapshot",
+                        "--now",
+                        "1763640050",
+                    ]
+                )
+            self.assertEqual(rc_wrong, 1)
+            self.assertEqual(json.loads(buf_wrong.getvalue())["reason"], "unexpected_event_style")
+
+        # Unsafe related_object.url is flagged and not echoed as safe
+        bad_thin = json.dumps(
+            {
+                "id": "evt_test_badurl",
+                "object": "v2.core.event_notification",
+                "type": "v1.billing.meter.error_report_triggered",
+                "related_object": {"id": "mtr_1", "type": "billing.meter", "url": "https://evil.example/ssrf"},
+            }
+        )
+        insp = inspect_webhook_event_payload(bad_thin)
+        self.assertEqual(insp["event_style"], "thin")
+        self.assertFalse(insp["thin_event_valid"])
+        self.assertIsNone(insp["retrieval"]["related_object_url"])
+
+        # Classic v1 snapshot event remains backwards-compatible
+        snap_payload = '{"id":"evt_snap_1","object":"event","type":"invoice.paid","data":{"object":{"id":"in_1"}}}'
+        snap_sig = sign_stripe_webhook_payload(snap_payload, secret, timestamp=1763640000)
+        snap_res = verify_stripe_webhook_signature(
+            snap_payload,
+            snap_sig["stripe_signature"],
+            secret,
+            now_timestamp=1763640020,
+        )
+        self.assertTrue(snap_res["valid"])
+        self.assertEqual(snap_res["event_style"], "snapshot")
+        self.assertEqual(snap_res["event_type"], "invoice.paid")
+
+        # fetch_v2_event helper and path traversal rejection
+        v2_client = FakeStripeClient(
+            responses={
+                ("GET", "/v2/core/events/evt_test_65UIRNU7G1XbhCfOim416"): {
+                    "id": "evt_test_65UIRNU7G1XbhCfOim416",
+                    "object": "v2.core.event",
+                }
+            }
+        )
+        fetched = fetch_v2_event(v2_client, "evt_test_65UIRNU7G1XbhCfOim416")
+        self.assertEqual(fetched["id"], "evt_test_65UIRNU7G1XbhCfOim416")
+        with self.assertRaises(StripeError):
+            fetch_v2_event(v2_client, "../v1/charges")
+
+    def test_endive_schema_compat_and_fee_constants(self) -> None:
+        # Fee reference constants verified against 2026-12 Stripe pricing
+        self.assertEqual(STRIPE_CARD_STANDARD_FEE_PCT, 2.9)
+        self.assertEqual(STRIPE_CARD_STANDARD_FIXED_CENTS, 30)
+        self.assertEqual(STRIPE_BILLING_PAYG_FEE_PCT, 0.7)
+        self.assertEqual(STRIPE_INVOICING_STARTER_FEE_PCT, 0.4)
+        self.assertEqual(STRIPE_INVOICING_PLUS_FEE_PCT, 0.5)
+
+        # Endive invoice uses parent.subscription_details.subscription (no top-level subscription)
+        inv_client = FakeStripeClient(
+            responses={
+                "/v1/invoices": [
+                    {
+                        "id": "in_endive_sub",
+                        "status": "paid",
+                        "collection_method": "charge_automatically",
+                        "parent": {
+                            "type": "subscription_details",
+                            "subscription_details": {"subscription": "sub_endive_1"},
+                        },
+                        "customer": "cus_1",
+                        "currency": "usd",
+                        "amount_due": 4900,
+                        "amount_paid": 4900,
+                        "amount_remaining": 0,
+                    }
+                ]
+            }
+        )
+        inv_radar = scan_invoice_radar(inv_client)
+        self.assertEqual(inv_radar["summary"]["subscription_invoice_count"], 1)
+        self.assertEqual(inv_radar["summary"]["standalone_b2b_count"], 0)
+
+        # Endive subscription puts current_period_end on items.data[0]
+        sub_client = FakeStripeClient(
+            responses={
+                "/v1/subscriptions": [
+                    {
+                        "id": "sub_endive_1",
+                        "status": "active",
+                        "cancel_at_period_end": True,
+                        "customer": {"id": "cus_1", "email": "endive@example.com", "name": "Endive Co"},
+                        "items": {
+                            "data": [
+                                {
+                                    "current_period_end": 1765000000,
+                                    "price": {
+                                        "id": "price_1",
+                                        "unit_amount": 4900,
+                                        "currency": "usd",
+                                        "recurring": {"interval": "month", "interval_count": 1},
+                                    },
+                                }
+                            ]
+                        },
+                    }
+                ]
+            }
+        )
+        sub_radar = scan_subscription_radar(sub_client)
+        self.assertEqual(sub_radar["canceling_at_period_end"][0]["current_period_end"], "2025-12-06T05:46:40Z")
+
+    def test_routes_json_integrity_and_cli_parity(self) -> None:
+        routes_path = Path(__file__).resolve().parents[1] / "routes.json"
+        self.assertTrue(routes_path.is_file(), "routes.json must exist at repo root")
+        data = json.loads(routes_path.read_text(encoding="utf-8"))
+        self.assertEqual(data["schema"], "legends.routes/v1")
+        self.assertEqual(data["module"], "legends-stripe")
+        self.assertEqual(data["version"], __version__)
+        self.assertEqual(data["default_stripe_api_version"], DEFAULT_STRIPE_API_VERSION)
+
+        # Extract all subcommand names registered in cli.build_parser()
+        parser = build_parser()
+        cli_commands: set[str] = set()
+        for action in parser._actions:
+            if getattr(action, "choices", None) and isinstance(action.choices, dict):
+                cli_commands.update(action.choices.keys())
+
+        cli_routes = [r for r in data["routes"] if r.get("surface") == "cli"]
+        route_commands = {r["command"] for r in cli_routes}
+        self.assertEqual(route_commands, cli_commands)
+
+        seen_ids: set[str] = set()
+        for route in data["routes"]:
+            rid = route["id"]
+            self.assertNotIn(rid, seen_ids, f"Duplicate route id: {rid}")
+            seen_ids.add(rid)
+            self.assertIn("safety_class", route)
+            self.assertIn("cost_risk", route)
+            self.assertIsInstance(route["endpoints"], list)
+            if route["mutating"]:
+                self.assertTrue(route["preview_first"], f"Mutating route {rid} must be preview_first")
+                self.assertTrue(route["requires_confirm_plan"], f"Mutating route {rid} must require confirm-plan")
+                self.assertTrue(route["requires_live_flag"], f"Mutating route {rid} must require --live in live mode")
+                self.assertTrue(str(route["cost_risk"]).startswith("live_write_"))
+            else:
+                self.assertTrue(str(route["cost_risk"]).startswith("$0_"))
 
 
 if __name__ == "__main__":

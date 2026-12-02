@@ -1,6 +1,6 @@
 # Treasury Telemetry and Stripe Drag
 
-Stripe Dashboard summaries often show gross volume without immediately surfacing the combined impact of card processing fees, international card surcharges, fixed `$0.30` per-charge fees on micro-transactions, and standalone Stripe Billing usage fees (`0.5%` to `0.7%`). `legends-stripe` calls this combined fee deduction **Stripe Drag**.
+Stripe Dashboard summaries often show gross volume without immediately surfacing the combined impact of card processing fees (`2.9% + $0.30` standard US online card), international card surcharges, fixed `$0.30` per-charge fees on micro-transactions, Stripe Billing pay-as-you-go fees (`0.7%`), and Stripe Invoicing fees (`0.4%` Starter / `0.5%` Plus per paid invoice). `legends-stripe` calls this combined fee deduction **Stripe Drag**.
 
 ## Cent-Level Balance Reconciliation (`telemetry`)
 
@@ -16,7 +16,7 @@ legends-stripe telemetry --markdown --redact-pii --output treasury-report.md
 Across all sampled `/v1/balance_transactions`:
 - **Gross Revenue**: Sum of `amount` on `charge` and `payment` balance transactions.
 - **Card Processing Fees**: Sum of `fee` deducted directly on `charge` and `payment` balance transactions.
-- **Billing and Platform Usage Fees**: Sum of standalone `stripe_fee` balance transactions (such as Stripe Billing `0.7%` recurring invoice fees or `$10/month` custom domain fees).
+- **Billing and Platform Usage Fees**: Sum of standalone `stripe_fee` balance transactions (such as Stripe Billing `0.7%` pay-as-you-go fees, Stripe Invoicing `0.4%` Starter / `0.5%` Plus fees, or `$10/month` custom domain fees). Exact fee amounts are always read directly in integer cents from `/v1/balance_transactions`.
 - **Total Stripe Drag**: `card_processing_fees + billing_usage_fees + other_fees`.
 - **Effective Drag %**: `(total_fees / gross_revenue) * 100`.
 - **Net Retained Cash**: Sum of `net` across all non-payout balance transactions.

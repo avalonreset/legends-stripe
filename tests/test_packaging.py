@@ -27,6 +27,7 @@ REQUIRED_DATA = [
     "legends_stripe/_data/skills/cto-legends/SKILL.md",
     "legends_stripe/_data/SECURITY.md",
     "legends_stripe/_data/CHANGELOG.md",
+    "legends_stripe/_data/routes.json",
 ]
 
 

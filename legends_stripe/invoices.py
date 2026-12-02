@@ -17,7 +17,9 @@ from .subscriptions import ts_to_iso
 from .telemetry import format_usd, mask_email, mask_name
 
 MAX_INVOICE_CUSTOM_FIELDS = 4
-MAX_INVOICE_CUSTOM_FIELD_LEN = 30
+MAX_INVOICE_CUSTOM_FIELD_NAME_LEN = 40
+MAX_INVOICE_CUSTOM_FIELD_VALUE_LEN = 140
+MAX_INVOICE_CUSTOM_FIELD_LEN = MAX_INVOICE_CUSTOM_FIELD_NAME_LEN
 MAX_INVOICE_DESCRIPTION_LEN = 500
 MAX_INVOICE_FOOTER_LEN = 500
 _CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f]")
@@ -25,7 +27,7 @@ _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 
 def validate_invoice_custom_fields(custom_fields: list[dict[str, str]] | None) -> list[str]:
-    """Validate Stripe Invoicing custom_fields (maximum 4 fields, each name and value 1..30 chars)."""
+    """Validate Stripe Invoicing custom_fields (2026-11-18.endive: max 4 fields, name 1..40 chars, value 1..140 chars)."""
     if not custom_fields:
         return []
     issues: list[str] = []
@@ -46,18 +48,18 @@ def validate_invoice_custom_fields(custom_fields: list[dict[str, str]] | None) -
         val = raw_val.strip()
         if not name:
             issues.append(f"custom_fields[{idx}].name cannot be empty.")
-        elif len(raw_name) > MAX_INVOICE_CUSTOM_FIELD_LEN or len(name) > MAX_INVOICE_CUSTOM_FIELD_LEN:
+        elif len(raw_name) > MAX_INVOICE_CUSTOM_FIELD_NAME_LEN or len(name) > MAX_INVOICE_CUSTOM_FIELD_NAME_LEN:
             issues.append(
-                f"custom_fields[{idx}].name '{name}' is {max(len(raw_name), len(name))} chars (exceeds {MAX_INVOICE_CUSTOM_FIELD_LEN}-char Stripe limit)."
+                f"custom_fields[{idx}].name '{name}' is {max(len(raw_name), len(name))} chars (exceeds {MAX_INVOICE_CUSTOM_FIELD_NAME_LEN}-char Stripe limit)."
             )
         elif _CONTROL_CHAR_RE.search(raw_name):
             issues.append(f"custom_fields[{idx}].name contains control characters.")
 
         if not val:
             issues.append(f"custom_fields[{idx}].value cannot be empty.")
-        elif len(raw_val) > MAX_INVOICE_CUSTOM_FIELD_LEN or len(val) > MAX_INVOICE_CUSTOM_FIELD_LEN:
+        elif len(raw_val) > MAX_INVOICE_CUSTOM_FIELD_VALUE_LEN or len(val) > MAX_INVOICE_CUSTOM_FIELD_VALUE_LEN:
             issues.append(
-                f"custom_fields[{idx}].value '{val}' is {max(len(raw_val), len(val))} chars (exceeds {MAX_INVOICE_CUSTOM_FIELD_LEN}-char Stripe limit)."
+                f"custom_fields[{idx}].value '{val}' is {max(len(raw_val), len(val))} chars (exceeds {MAX_INVOICE_CUSTOM_FIELD_VALUE_LEN}-char Stripe limit)."
             )
         elif _CONTROL_CHAR_RE.search(raw_val):
             issues.append(f"custom_fields[{idx}].value contains control characters.")
@@ -71,7 +73,7 @@ def parse_custom_field_specs(raw_specs: list[str] | None) -> list[dict[str, str]
     out: list[dict[str, str]] = []
     for raw in raw_specs:
         if "=" not in raw:
-            raise StripeError(f"Invalid --custom-field '{raw}': expected NAME=VALUE format (max 30 chars each).")
+            raise StripeError(f"Invalid --custom-field '{raw}': expected NAME=VALUE format (name <= 40 chars, value <= 140 chars).")
         k, v = raw.split("=", 1)
         out.append({"name": k.strip(), "value": v.strip()})
     return out
@@ -174,7 +176,13 @@ def scan_invoice_radar(
         inv_id = inv.get("id") or "unknown"
         status = inv.get("status") or "unknown"
         collection_method = inv.get("collection_method") or "unknown"
-        sub_ref = inv.get("subscription")
+        parent_obj = inv.get("parent") if isinstance(inv.get("parent"), dict) else {}
+        parent_sub_details = (
+            parent_obj.get("subscription_details")
+            if isinstance(parent_obj.get("subscription_details"), dict)
+            else {}
+        )
+        sub_ref = inv.get("subscription") or parent_sub_details.get("subscription")
         is_standalone = sub_ref is None
 
         counts_by_status[status] = counts_by_status.get(status, 0) + 1
@@ -371,7 +379,7 @@ def create_b2b_invoice(
             resolved_cfields.append(cf)
     if clean_ref and not any(isinstance(cf, dict) and cf.get("name") == "Invoice Reference" for cf in resolved_cfields):
         if len(resolved_cfields) < MAX_INVOICE_CUSTOM_FIELDS:
-            ref_val = clean_ref[:MAX_INVOICE_CUSTOM_FIELD_LEN].strip()
+            ref_val = clean_ref[:MAX_INVOICE_CUSTOM_FIELD_VALUE_LEN].strip()
             if ref_val:
                 resolved_cfields.insert(0, {"name": "Invoice Reference", "value": ref_val})
 

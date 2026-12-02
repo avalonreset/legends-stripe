@@ -9,7 +9,7 @@
 [![stripe](https://img.shields.io/badge/stripe-v1%20%C2%B7%20send__invoice%20%C2%B7%20hmac-000000?style=flat-square&labelColor=000000&color=ff0000)](docs/AGENT-RECIPE.md)
 [![license](https://img.shields.io/github/license/avalonreset/legends-stripe?label=license&style=flat-square&labelColor=000000&color=666666)](LICENSE)
 
-**Zero-dependency Stripe billing, orphan-free B2B Hosted Invoicing (`send_invoice`), overdue receivables radar, hash-locked catalog and checkout CLI (`legends-stripe`) for coding agents: audit `.env` test/live price-ID parity, issue 4-step bound B2B invoices with 30-char `custom_fields` validation, sync price ladders behind SHA-256 plan locks, reconcile cent-exact Stripe fee drag and net retained cash, verify raw-body HMAC webhooks, and attach source-cited billing runbooks to [`legends-empire`](https://github.com/avalonreset/legends-empire).**
+**Zero-dependency Stripe billing, orphan-free B2B Hosted Invoicing (`send_invoice`), overdue receivables radar, hash-locked catalog and checkout CLI (`legends-stripe`) for coding agents: audit `.env` test/live price-ID parity, issue 4-step bound B2B invoices with Endive `custom_fields` validation, sync price ladders behind SHA-256 plan locks, reconcile cent-exact Stripe fee drag and net retained cash, verify raw-body HMAC snapshot and v2 thin-event webhooks, and attach source-cited billing runbooks to [`legends-empire`](https://github.com/avalonreset/legends-empire).**
 
 ![Agent Handoff](assets/cards/r1/slot-1-agent-handoff.svg)
 
@@ -23,7 +23,7 @@ Install or update legends-stripe via cto-legends (https://github.com/avalonreset
 
 Developers and founders shipping on Astro, Next.js, or Python hit the same high-cost Stripe failure modes when relying on ad-hoc scripts or dashboard clicks:
 
-1. **Orphaned B2B invoice items and unmonitored overdue receivables:** In Stripe's API, creating an `InvoiceItem` without explicitly binding `invoice=draft.id` leaves pending items floating on the customer record to leak into the next subscription renewal, while `custom_fields` over 30 characters fail at runtime and Customer-Scheduled Invoice Payments fire zero scheduling webhook events.
+1. **Orphaned B2B invoice items and unmonitored overdue receivables:** In Stripe's API, creating an `InvoiceItem` without explicitly binding `invoice=draft.id` leaves pending items floating on the customer record to leak into the next subscription renewal, while `custom_fields` exceeding Stripe's field count or length limits fail at runtime and Customer-Scheduled Invoice Payments fire zero scheduling webhook events.
 2. **Test vs. Live `.env` price-ID drift and silent catalog traps:** An `sk_live_...` secret key gets paired with a `pk_test_...` publishable key or a `price_1...` ID from the wrong mode; product descriptions over 500 characters truncate; statement descriptors over 22 characters or containing `< > \ ' " *` get rejected; and archiving a Product leaves its child Prices `active: true` as orphans.
 3. **Hidden Stripe fee drag and fragile webhook signature handlers:** Standard dashboard charts celebrate gross volume while `$0.30` fixed transaction fees on `$10` charges, international card surcharges, and `0.7%` Stripe Billing usage fees quietly eat 4% to 7.4% of revenue. Meanwhile, web middleware parses JSON before verifying `Stripe-Signature` (breaking raw-body HMAC-SHA256 digests) or subscribes only to `checkout.session.completed` while missing the renewal, dunning, and cancellation events required for a clean subscription lifecycle.
 
@@ -43,7 +43,7 @@ Once [`cto-legends`](https://github.com/avalonreset/cto-legends) is installed, y
 
 B2B wire, ACH, and corporate card settlements require strict separation from automated subscription billing:
 
-- **4-step bound B2B invoice lifecycle (`invoice-create` & `invoice-void`):** Enforces `Customer -> Draft send_invoice -> Bound InvoiceItem (invoice=draft.id) -> Finalize + Readback` locked by preview-first `plan_sha256` confirmation and per-step idempotency keys. Validates `custom_fields` offline (maximum 4 fields, 30 printable characters per `name` and `value`), 500-character descriptions/footers, and `days_until_due` (`1..365`), returning the finalized `hosted_invoice_url` and `invoice_pdf`.
+- **4-step bound B2B invoice lifecycle (`invoice-create` & `invoice-void`):** Enforces `Customer -> Draft send_invoice -> Bound InvoiceItem (invoice=draft.id) -> Finalize + Readback` locked by preview-first `plan_sha256` confirmation and per-step idempotency keys. Validates `custom_fields` offline (maximum 4 fields, 40-char names and 140-char values), 500-character descriptions/footers, and `days_until_due` (`1..365`), returning the finalized `hosted_invoice_url` and `invoice_pdf`.
 - **Overdue receivables aging radar (`invoice-radar`):** Separates standalone B2B `send_invoice` receivables from subscription invoices, computes overdue days and open/draft totals by currency, redacts customer PII (`--redact-pii`), and surfaces Customer-Scheduled Invoice Payments governance notes.
 
 ### 2. Complete CLI and Python capability surface
@@ -57,7 +57,7 @@ Every workflow in `legends-stripe` separates offline validation and zero-write p
 | **Catalog Lint & Price Ladders** | `catalog-audit`, `catalog-export`, `product-upsert`, `ladder-plan`, `catalog-diff`, `catalog-sync` / `audit_catalog()` | Flags 500-char description truncation, 22-char statement descriptor violations, and orphaned active Prices; cascades child-price deactivation on `--inactive`; and syncs price ladders with `plan_sha256` locks. |
 | **Fee Drag & Net Cash Telemetry** | `telemetry` / `build_treasury_telemetry()`, `render_telemetry_markdown()` | Reconciles `/v1/balance`, `/v1/balance_transactions`, and `/v1/charges` (filtering out zero-fee 3DS card verifications) to compute Gross Revenue, Stripe Drag fee percentage, Refunds, Disputes, and Net Retained Cash to the cent. |
 | **Subscription MRR & Checkout Canary** | `subscription-radar`, `checkout-canary` / `scan_subscription_radar()`, `run_checkout_canary()` | Computes active MRR/ARR, `past_due` dunning recovery queues, `cancel_at_period_end` churn, and duplicate-billed customer alerts, and runs preview-first disposable Checkout Session canaries. |
-| **Webhooks, Domains & Blueprints** | `verify-webhook`, `sign-webhook`, `webhook-probe`, `webhook-audit`, `webhook-upsert`, `custom-domain-check`, `blueprint` | Constant-time `Stripe-Signature` (`t=...,v1=...`) HMAC-SHA256 verification (refusing raw `whsec_` secrets on CLI `argv`), 5-event Soft-Land Subscription Lifecycle audits, SSRF-hardened endpoint and custom-domain probes, and drop-in Astro/Python blueprints. |
+| **Webhooks, Domains & Blueprints** | `verify-webhook`, `sign-webhook`, `webhook-probe`, `webhook-audit`, `webhook-upsert`, `custom-domain-check`, `blueprint` | Constant-time `Stripe-Signature` (`t=...,v1=...`) HMAC-SHA256 verification for both v1 snapshot and v2 thin `event_notification` payloads (refusing raw `whsec_` secrets on CLI `argv`), 5-event Soft-Land Subscription Lifecycle audits, SSRF-hardened endpoint and custom-domain probes, and drop-in Astro/Python blueprints. |
 
 ### 3. Drop-in server blueprints and `legends-empire` knowledge vault
 
@@ -139,12 +139,13 @@ Secret keys (`sk_live_`, `sk_test_`, `rk_`) and webhook secrets (`whsec_`) are s
 ```text
 Operator / Agent
   -> legends-stripe CLI (env-audit, invoice-create, catalog-sync, telemetry, subscription-radar, webhook-audit)
-  -> Offline validator & preview builder (22-char descriptors, 30-char custom_fields, SHA-256 plan_sha256)
+  -> Offline validator & preview builder (22-char descriptors, Endive custom_fields limits, SHA-256 plan_sha256)
   -> Explicit confirmation (--apply --confirm-plan <sha256> [--live]) + per-step Idempotency-Key
-  -> Stripe API v1 execution (ProxyHandler({}), SSRF/CGNAT refusal, pinned-IP TLS) + immediate readback
+  -> Pinned Stripe API execution (ProxyHandler({}), SSRF/CGNAT refusal, pinned-IP TLS) + immediate readback
 ```
 
-- `legends_stripe/`: Zero-dependency Python 3.11+ CLI (`cli.py`), Stripe API v1 form encoder and SSRF-hardened client (`api.py`), B2B invoicing engine (`invoices.py`), catalog & ladder sync (`catalog.py`), `.env` auditor (`env_tools.py`), treasury telemetry (`telemetry.py`), subscription radar (`subscriptions.py`), webhook verifier (`webhooks.py`), and server blueprints (`blueprints.py`).
+- `legends_stripe/`: Zero-dependency Python 3.11+ CLI (`cli.py`), pinned Stripe API form encoder and SSRF-hardened client (`api.py`), B2B invoicing engine (`invoices.py`), catalog & ladder sync (`catalog.py`), `.env` auditor (`env_tools.py`), treasury telemetry (`telemetry.py`), subscription radar (`subscriptions.py`), snapshot + v2 thin-event webhook verifier (`webhooks.py`), and server blueprints (`blueprints.py`).
+- `routes.json`: Machine-readable catalog of CLI commands, HTTP endpoints, mutation/preview/confirm safety classes, and `$0`/read vs live-write risk tags.
 - `docs/`: [Agent operating recipe](docs/AGENT-RECIPE.md), [Knowledge pack guide](docs/KNOWLEDGE-PACK.md), and [Release procedure](docs/RELEASE.md).
 
 ```sh

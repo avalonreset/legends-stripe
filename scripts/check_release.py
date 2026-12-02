@@ -25,6 +25,7 @@ REQUIRED = [
     "CONTRIBUTING.md",
     "CODE_OF_CONDUCT.md",
     "CHANGELOG.md",
+    "routes.json",
     "wiki/index.md",
     "references/sources.md",
     "docs/AGENT-RECIPE.md",

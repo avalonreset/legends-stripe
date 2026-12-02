@@ -33,6 +33,20 @@ legends-stripe sign-webhook --payload '{"id":"evt_test_1","type":"checkout.sessi
 legends-stripe verify-webhook --payload '{"id":"evt_test_1","type":"checkout.session.completed"}' --signature "t=1762350000,v1=..." --secret @webhook-secret.txt --now 1762350050
 ```
 
+## Stripe v2 Thin Events (`event_notification` / `v2.core.event`)
+
+Stripe's newer Event Destinations deliver **thin events** (`object: "v2.core.event"`, unversioned lightweight notifications) alongside classic v1 **snapshot events**:
+
+- **Same HMAC-SHA256 raw-body verification, separate signing secret**: Thin-event destinations still sign the raw request body with `Stripe-Signature: t=...,v1=...` using the thin destination's own `whsec_...` signing secret.
+- **Automatic style detection in `verify-webhook`**: `verify-webhook` verifies `Stripe-Signature` in constant time, classifies `event_style` as `"thin"` or `"snapshot"`, validates thin-event fields (`id`, `type`, `related_object`), and returns retrieval guidance pointing to `GET /v2/core/events/{id}` and `related_object.url`.
+- **Strict mode enforcement**: Pass `--event-style thin` (or `--event-style snapshot`) to fail closed if a receiver gets the wrong event format:
+
+```bash
+legends-stripe verify-webhook --payload @thin-event.json --signature "t=1762350000,v1=..." --secret @thin-webhook-secret.txt --event-style thin --now 1762350050
+```
+
+- **Follow-up retrieval**: Because thin notifications omit the full resource snapshot, fetch the complete event via `GET /v2/core/events/{id}` (`legends_stripe.fetch_v2_event`) or fetch the latest resource state via `related_object.url`.
+
 ## Probing the Unsigned Webhook Gate (`webhook-probe`)
 
 Verify that a deployed production webhook endpoint rejects unsigned POST requests with HTTP `400`, `401`, or `403`:

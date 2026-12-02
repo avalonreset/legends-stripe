@@ -9,6 +9,7 @@ from typing import Any
 
 from . import __version__
 from .api import (
+    DEFAULT_STRIPE_API_VERSION,
     SOFT_LAND_WEBHOOK_EVENTS,
     StripeClient,
     StripeError,
@@ -90,17 +91,21 @@ def _resolve_webhook_secret_arg(args: argparse.Namespace) -> str:
 
 def _make_client(args: argparse.Namespace, *, fallback_env: str | None = None) -> StripeClient:
     env_file = getattr(args, "env_file", None) or fallback_env
-    creds = resolve_credentials(env_file)
+    creds = resolve_credentials(env_file, api_version_override=getattr(args, "api_version", None))
     return StripeClient(
         creds["secret_key"],
         base_url=creds["base_url"],
         api_version=creds["api_version"],
+        api_version_source=creds["api_version_source"],
         stripe_account=creds["stripe_account"],
     )
 
 
 def cmd_doctor(args: argparse.Namespace) -> dict[str, Any]:
-    creds = resolve_credentials(getattr(args, "env_file", None))
+    creds = resolve_credentials(
+        getattr(args, "env_file", None),
+        api_version_override=getattr(args, "api_version", None),
+    )
     key_info = creds["key_info"]
     cli_info = detect_stripe_cli()
     res_status = resources_status()
@@ -112,6 +117,12 @@ def cmd_doctor(args: argparse.Namespace) -> dict[str, Any]:
         "version": __version__,
         "python": f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}",
         "python_ok": sys.version_info >= (3, 11),
+        "api_version": {
+            "effective": creds["api_version"],
+            "source": creds["api_version_source"],
+            "default_pin": DEFAULT_STRIPE_API_VERSION,
+            "sends_stripe_version_header": creds["api_version"] is not None,
+        },
         "credentials": {
             "secret_key_present": key_info["present"],
             "key_kind": key_info["kind"],
@@ -119,7 +130,9 @@ def cmd_doctor(args: argparse.Namespace) -> dict[str, Any]:
             "valid_secret_key": key_info["valid_secret"],
             "publishable_key_present": creds["publishable_present"],
             "webhook_secret_present": creds["webhook_secret_present"],
-            "api_version_override": creds["api_version"],
+            "api_version": creds["api_version"],
+            "api_version_source": creds["api_version_source"],
+            "api_version_override": creds["api_version_raw"],
             "stripe_account_header": creds["stripe_account"],
         },
         "resources": res_status,
@@ -143,6 +156,8 @@ def cmd_doctor(args: argparse.Namespace) -> dict[str, Any]:
             "charges_enabled": bool(acct.get("charges_enabled")),
             "payouts_enabled": bool(acct.get("payouts_enabled")),
             "mode": client.mode,
+            "api_version": client.api_version,
+            "api_version_source": client.api_version_source,
         }
     return result
 
@@ -177,6 +192,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Optional path to a .env file containing STRIPE_SECRET_KEY.",
     )
     common.add_argument(
+        "--api-version",
+        default=argparse.SUPPRESS,
+        help=f"Override Stripe-Version header (default: {DEFAULT_STRIPE_API_VERSION}; pass 'account' for account Workbench default).",
+    )
+    common.add_argument(
         "--json",
         action="store_true",
         default=argparse.SUPPRESS,
@@ -189,6 +209,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--version", action="version", version=f"legends-stripe {__version__}")
     parser.add_argument("--env-file", default=None, help="Optional path to a .env file containing STRIPE_SECRET_KEY.")
+    parser.add_argument(
+        "--api-version",
+        default=None,
+        help=f"Override Stripe-Version header (default: {DEFAULT_STRIPE_API_VERSION}; pass 'account' for account Workbench default).",
+    )
     parser.add_argument("--json", action="store_true", default=False, help="Output JSON (default for structured commands).")
 
     sub = parser.add_subparsers(dest="command", required=True)
@@ -348,7 +373,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--custom-field",
         action="append",
         default=[],
-        help="Repeatable NAME=VALUE custom field pair (max 4 fields, 30 chars each).",
+        help="Repeatable NAME=VALUE custom field pair (max 4 fields, name <= 40 chars, value <= 140 chars).",
     )
     p_invc.add_argument("--apply", action="store_true", help="Execute the 4-step B2B invoice creation and finalization.")
     p_invc.add_argument("--confirm-plan", help="Required SHA-256 plan digest from preview.")
@@ -415,6 +440,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_wver.add_argument("--secret-stdin", action="store_true", help="Read webhook signing secret from standard input.")
     p_wver.add_argument("--tolerance", type=int, default=300, help="Timestamp replay tolerance in seconds (default: 300).")
     p_wver.add_argument("--now", type=int, help="Optional current Unix timestamp override for deterministic tests.")
+    p_wver.add_argument(
+        "--event-style",
+        choices=["any", "snapshot", "thin"],
+        default="any",
+        help="Require classic v1 'snapshot' or v2 'thin' event_notification payload (default: any).",
+    )
 
     p_cdom = sub.add_parser(
         "custom-domain-check",
@@ -643,6 +674,7 @@ def main(argv: list[str] | None = None) -> int:
                 secret_str,
                 tolerance_seconds=args.tolerance,
                 now_timestamp=args.now,
+                expected_style=None if args.event_style == "any" else args.event_style,
             )
             if not out.get("valid"):
                 sys.stdout.write(json.dumps(out, indent=2) + "\n")

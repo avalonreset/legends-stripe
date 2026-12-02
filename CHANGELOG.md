@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.0 (2026-12-02)
+
+- Pinned tested default `Stripe-Version` header to `2026-11-18.endive` (`DEFAULT_STRIPE_API_VERSION`) in `legends_stripe/api.py`, preserving `STRIPE_API_VERSION` and `--api-version` overrides plus `STRIPE_API_VERSION=account` opt-out for account Workbench defaults, and surfaced effective `api_version` + source (`default_pin`, `env`, `cli`, `account`) in `doctor` and `doctor --live`.
+- Extended `webhooks.py` and `verify-webhook` (`--event-style any|snapshot|thin`) to recognize and validate Stripe v2 thin `event_notification` (`v2.core.event`) payloads with constant-time `Stripe-Signature` HMAC verification, surfacing `event_style`, `related_object`, and `/v2/core/events/{id}` retrieval guidance (plus `fetch_v2_event`) while preserving 100% backwards compatibility for classic snapshot webhooks.
+- Added machine-readable `routes.json` at repo root cataloging all 23 CLI subcommands and the v2 thin-event Python lane with HTTP endpoints, mutation/preview/confirm safety classes, and `$0`/read vs live-write risk tags.
+- Verified invoice validation limits and fee references against `2026-11-18.endive` docs: updated `invoices.py` `custom_fields` bounds (`name <= 40` chars, `value <= 140` chars, max 4 fields), added Endive `invoice.parent.subscription_details.subscription` and `subscription.items.data[0].current_period_end` compatibility, and updated `telemetry.py` pricing reference constants (`0.7%` Stripe Billing PAYG, `0.4%`/`0.5%` Stripe Invoicing Starter/Plus).
+- Refreshed `docs/AGENT-RECIPE.md`, `references/sources.md`, `wiki/`, and the attachable `knowledge/stripe/` pack (`0.2.0`) to document Stripe CLI `1.55.17`, the official `2027-01-11` Stripe MCP Agent-key cutoff (and deprecated `stripe/agent-toolkit` / `@stripe/mcp`), and the Stripe + `legends-gohighlevel` single-A/R-system-of-record operating pattern.
+- Synced vendored `cto-legends` router skill pin (`ff90a8bd2348`) and `docs/router-provenance.json`.
+
 ## 0.1.5 (2026-11-22)
 
 - Sync vendored `cto-legends` router skill pin (`69ddc4f68faa`), enforce LF line endings via `.gitattributes`, and standardize release artifact checksums.

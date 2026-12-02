@@ -2,12 +2,12 @@
   "schema": "legends.knowledge-pack/v1",
   "id": "stripe",
   "module": "legends-stripe",
-  "version": "0.1.5",
+  "version": "0.2.0",
   "entrypoint": "index.md",
   "files": [
     {
       "path": "authentication-and-modes.md",
-      "sha256": "fc47c8772502f8e002a8645342fe3844ec27e072c861ef1fb7de0aa36e8f3d22"
+      "sha256": "060a04d10d35e9aea8ed3dde81600954a58dd58c1de51cd726b7aaf755d0888e"
     },
     {
       "path": "catalog-and-price-ladders.md",
@@ -19,19 +19,19 @@
     },
     {
       "path": "index.md",
-      "sha256": "130bc14c362cf951f85136664c2445c5e3ab4f610adb61af3d061a84362d8542"
+      "sha256": "43761ff34e0e4fadfd5c3fab00dbd87c3e4ef0b3c24910861e8e56c86f18f0f2"
     },
     {
       "path": "invoicing-and-b2b-settlement.md",
-      "sha256": "d14df2b52d62cad44cd4fae9ec44013ccbcace158720d6e046866b54a117657a"
+      "sha256": "a3e3c9ff4ae07ef7f4a6ad9964f49ff8e8315cd6e5afbd70ef06ae487c89666e"
     },
     {
       "path": "overview.md",
-      "sha256": "fdf6c3574755ee5bab7302794ab3689a63776c9f080338c7acd0145a0e25de09"
+      "sha256": "aba2af8d82a13535edd135fd55a5e0b25eeb4457c0b048ce0015e41a2560d9ec"
     },
     {
       "path": "sources.md",
-      "sha256": "19e9e8d94db928217f1ff7e6c0456fbb534f64eb78e75f4a1c8fb6e5a96accf9"
+      "sha256": "7ecf84c7429259f486e01526d217ed9800ef6ad76e2c79d5c65ceba614d826ae"
     },
     {
       "path": "subscriptions-and-dunning.md",
@@ -51,7 +51,7 @@
     },
     {
       "path": "treasury-and-stripe-drag.md",
-      "sha256": "fad8915e89fdb54192c3d5cc9fe9b58273b24dd0cb2d25cef158804a769888d2"
+      "sha256": "e02da935e4076fc59f507f52359fcf68b38c2d05da380c33d7649364ff2fa52f"
     },
     {
       "path": "troubleshooting.md",
@@ -59,7 +59,7 @@
     },
     {
       "path": "webhooks-and-soft-land-lifecycle.md",
-      "sha256": "6c9f4424da20b547e2d48703898bbcc3b52a9bbf070e088e62aeeb68eb74b6cc"
+      "sha256": "738f777d16063093b5fd32a3dbc81124078df6f659b9679fc48f55f0b302b5d6"
     }
   ],
   "ontology": {

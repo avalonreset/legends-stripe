@@ -74,6 +74,7 @@ export const POST: APIRoute = async ({ request, url }) => {
     headers: {
       Authorization: `Bearer ${secretKey}`,
       "Content-Type": "application/x-www-form-urlencoded",
+      "Stripe-Version": STRIPE_API_VERSION,
     },
     body: form.toString(),
   });
@@ -210,6 +211,7 @@ export const POST: APIRoute = async ({ request, url }) => {
     headers: {
       Authorization: `Bearer ${secretKey}`,
       "Content-Type": "application/x-www-form-urlencoded",
+      "Stripe-Version": STRIPE_API_VERSION,
     },
     body: form.toString(),
   });
@@ -229,13 +231,14 @@ export const POST: APIRoute = async ({ request, url }) => {
     "astro-b2b-invoice": {
         "target_path": "src/pages/api/stripe/b2b-invoice.ts",
         "runtime": "Astro v7 Server Endpoint (TypeScript, zero SDK dependency)",
-        "description": "Issues authenticated orphan-free B2B Hosted Invoices (send_invoice) with 4x30-char custom_fields guardrails.",
+        "description": "Issues authenticated orphan-free B2B Hosted Invoices (send_invoice) with 2026-11-18.endive custom_fields guardrails (4 fields, name <= 40, value <= 140).",
         "code": """export const prerender = false;
 
 import type { APIRoute } from "astro";
 import crypto from "node:crypto";
 
 const STRIPE_API = "https://api.stripe.com/v1";
+const STRIPE_API_VERSION = "2026-11-18.endive";
 const EMAIL_RE = /^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$/;
 const SECRET_SCRUB_RE = /\\b(?:sk_live_|sk_test_|rk_live_|rk_test_|whsec_)[A-Za-z0-9_]+/g;
 
@@ -253,6 +256,7 @@ async function postStripeForm(secretKey: string, path: string, pairs: Array<[str
     headers: {
       Authorization: `Bearer ${secretKey}`,
       "Content-Type": "application/x-www-form-urlencoded",
+      "Stripe-Version": STRIPE_API_VERSION,
     },
     body,
   });
@@ -276,7 +280,7 @@ export const POST: APIRoute = async ({ request }) => {
   const body = await request.json().catch(() => ({}));
   const companyName = String(body.company_name || "").trim().slice(0, 140);
   const email = String(body.email || "").trim().toLowerCase();
-  const invoiceRef = String(body.invoice_reference || "INV-B2B-001").trim().slice(0, 30).trim();
+  const invoiceRef = String(body.invoice_reference || "INV-B2B-001").trim().slice(0, 140).trim();
   const amountCents = Math.round(Number(body.amount_cents));
   const rawDays = body.days_until_due === undefined || body.days_until_due === null ? 14 : Number(body.days_until_due);
   const daysUntilDue = Math.round(rawDays);
@@ -310,7 +314,7 @@ export const POST: APIRoute = async ({ request }) => {
       ["metadata[invoice_reference]", invoiceRef],
     ]);
 
-    // 2. Create Draft send_invoice (enforce 4-field x 30-char Stripe custom_fields limit)
+    // 2. Create Draft send_invoice (enforce 4 custom_fields: name <= 40 chars, value <= 140 chars on 2026-11-18.endive)
     const draft = await postStripeForm(secretKey, "/invoices", [
       ["customer", customer.id],
       ["collection_method", "send_invoice"],
@@ -318,9 +322,9 @@ export const POST: APIRoute = async ({ request }) => {
       ["auto_advance", "false"],
       ["description", `Invoice ${invoiceRef} - ${companyName}`.slice(0, 500)],
       ["custom_fields[0][name]", "Invoice Reference"],
-      ["custom_fields[0][value]", invoiceRef.slice(0, 30)],
+      ["custom_fields[0][value]", invoiceRef.slice(0, 140)],
       ["custom_fields[1][name]", "Client Entity"],
-      ["custom_fields[1][value]", companyName.slice(0, 30)],
+      ["custom_fields[1][value]", companyName.slice(0, 140)],
       ["metadata[invoice_reference]", invoiceRef],
     ]);
 

@@ -6,6 +6,13 @@ from typing import Any
 
 from .api import StripeClient
 
+# Reference US Stripe pricing schedule (verified 2026-12; actual reconciliation always uses exact cents from /v1/balance_transactions)
+STRIPE_CARD_STANDARD_FEE_PCT = 2.9
+STRIPE_CARD_STANDARD_FIXED_CENTS = 30
+STRIPE_BILLING_PAYG_FEE_PCT = 0.7
+STRIPE_INVOICING_STARTER_FEE_PCT = 0.4
+STRIPE_INVOICING_PLUS_FEE_PCT = 0.5
+
 
 def mask_email(email: str | None, *, redact: bool = False) -> str | None:
     """Optionally mask an email address for PII-safe sharing."""
@@ -105,7 +112,7 @@ def build_treasury_telemetry(
             gross_revenue_cents += amount
             card_processing_fees_cents += fee
         elif t_type == "stripe_fee":
-            # Standalone Stripe fee (e.g. Stripe Billing 0.5%/0.7% usage fee or custom domain fee)
+            # Standalone Stripe fee (e.g. Stripe Billing 0.7% pay-as-you-go, Invoicing 0.4% Starter / 0.5% Plus, or custom domain fee)
             billing_drag = abs(amount) + fee
             billing_usage_fees_cents += billing_drag
         elif t_type in ("refund", "payment_refund"):

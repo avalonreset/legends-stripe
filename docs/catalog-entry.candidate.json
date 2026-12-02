@@ -2,7 +2,7 @@
   "id": "legends-stripe",
   "name": "Legends Stripe",
   "repo": "avalonreset/legends-stripe",
-  "version": "0.1.5",
+  "version": "0.2.0",
   "summary": "Operate Stripe payment infrastructure, catalog governance, price ladders, .env price auditing, B2B Hosted Invoicing, treasury telemetry, and webhook fortification.",
   "domains": [
     "payments",
@@ -17,8 +17,8 @@
     "Audit Stripe Products, Prices, and .env price_1.../prod_... variables across Test Mode and Live Mode",
     "Reconcile Stripe account balance, Gross Revenue, Stripe Drag fees, and Net Retained Cash to the cent",
     "Generate and sync idempotent Stripe price ladders and product catalogs with preview-first SHA-256 plan hashes",
-    "Issue orphan-free B2B Hosted Invoices (send_invoice), scan open receivables and overdue aging, and validate 30-char custom_fields limits",
-    "Audit and fortify Stripe webhook endpoints for the 5-event Soft-Land Subscription Lifecycle and raw-body HMAC-SHA256 verification",
+    "Issue orphan-free B2B Hosted Invoices (send_invoice), scan open receivables and overdue aging, and validate Endive custom_fields limits (4 fields, 40-char names, 140-char values)",
+    "Audit and fortify Stripe webhook endpoints for the 5-event Soft-Land Subscription Lifecycle, raw-body HMAC-SHA256 verification, and v2 thin event_notification payloads",
     "Verify disposable zero-charge Checkout Session canaries, subscription MRR, dunning queues, double-billed customers, and custom payment domains"
   ],
   "examples": [
