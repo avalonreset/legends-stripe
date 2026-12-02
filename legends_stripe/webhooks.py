@@ -259,7 +259,7 @@ def verify_stripe_webhook_signature(
             "payload_sha256": hashlib.sha256(raw_bytes).hexdigest(),
         }
 
-    if style == "thin" and expected_style == "thin" and not inspection.get("thin_event_valid", False):
+    if style == "thin" and not inspection.get("thin_event_valid", False):
         return {
             "ok": False,
             "valid": False,

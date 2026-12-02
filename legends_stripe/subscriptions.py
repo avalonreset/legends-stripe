@@ -15,6 +15,21 @@ def ts_to_iso(ts: int | None) -> str | None:
     return datetime.fromtimestamp(int(ts), tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _normalize_recurring_mrr_cents(amount_cents: int, interval: str | None, interval_count: int) -> int:
+    """Normalize a recurring line-item amount (unit_amount * quantity) into approximate MRR in minor units."""
+    if interval_count <= 0 or amount_cents <= 0:
+        return 0
+    if interval == "month":
+        return int(round(amount_cents / interval_count))
+    if interval == "year":
+        return int(round(amount_cents / (12 * interval_count)))
+    if interval == "week":
+        return int(round((amount_cents * 52) / (12 * interval_count)))
+    if interval == "day":
+        return int(round((amount_cents * 365) / (12 * interval_count)))
+    return 0
+
+
 def scan_subscription_radar(
     client: StripeClient,
     *,
@@ -80,18 +95,21 @@ def scan_subscription_radar(
                 active_by_email.setdefault(cust_email, []).append(summary_row)
 
         if status == "active":
-            # Normalize recurring price into approximate MRR in minor units
-            if interval == "month" and interval_count > 0:
-                mrr_add = int(round(unit_amount / interval_count))
-            elif interval == "year" and interval_count > 0:
-                mrr_add = int(round(unit_amount / (12 * interval_count)))
-            elif interval == "week" and interval_count > 0:
-                mrr_add = int(round((unit_amount * 52) / (12 * interval_count)))
-            elif interval == "day" and interval_count > 0:
-                mrr_add = int(round((unit_amount * 365) / (12 * interval_count)))
-            else:
-                mrr_add = 0
-            mrr_cents_by_currency[currency] = mrr_cents_by_currency.get(currency, 0) + mrr_add
+            # Normalize every recurring subscription item (unit_amount * quantity) into approximate MRR
+            for item in items_data:
+                if not isinstance(item, dict):
+                    continue
+                item_price = item.get("price") or {}
+                item_unit_amount = int(item_price.get("unit_amount") or 0)
+                raw_qty = item.get("quantity")
+                item_quantity = 1 if raw_qty is None else int(raw_qty)
+                item_total_amount = item_unit_amount * item_quantity
+                item_currency = (item_price.get("currency") or sub.get("currency") or "usd").lower()
+                item_rec = item_price.get("recurring") or {}
+                item_interval = item_rec.get("interval")
+                item_interval_count = int(item_rec.get("interval_count") or 1)
+                mrr_add = _normalize_recurring_mrr_cents(item_total_amount, item_interval, item_interval_count)
+                mrr_cents_by_currency[item_currency] = mrr_cents_by_currency.get(item_currency, 0) + mrr_add
 
         if status in ("past_due", "unpaid", "incomplete"):
             dunning_queue.append(summary_row)

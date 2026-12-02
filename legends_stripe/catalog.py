@@ -112,6 +112,16 @@ def audit_catalog(client: StripeClient, *, max_items: int = 500) -> dict[str, An
         )
         price_shapes.setdefault(shape, []).append(pr_id)
 
+    if missing_lookup_key_count > 0:
+        warnings.append({
+            "kind": "active_prices_missing_lookup_key",
+            "count": missing_lookup_key_count,
+            "message": (
+                f"{missing_lookup_key_count} active price(s) are missing a lookup_key "
+                "(assign lookup_key values for portable test/live catalog syncing)."
+            ),
+        })
+
     for shape, pr_ids in price_shapes.items():
         if shape[2] is not None and len(pr_ids) > 1:
             prod_id, cur, amt, interval, icount = shape

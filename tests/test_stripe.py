@@ -25,6 +25,7 @@ from legends_stripe.api import (
     validate_product_fields,
     validate_public_https_host,
     validate_statement_descriptor,
+    validate_stripe_account,
     validate_stripe_id,
 )
 from legends_stripe.blueprints import get_blueprint, list_blueprints
@@ -1018,6 +1019,273 @@ class EndivePinThinWebhookAndRoutesTests(unittest.TestCase):
                 self.assertTrue(str(route["cost_risk"]).startswith("live_write_"))
             else:
                 self.assertTrue(str(route["cost_risk"]).startswith("$0_"))
+
+
+class Stage4RegressionTests(unittest.TestCase):
+    def test_stripe_account_validation_rejects_crlf_and_invalid_ids(self) -> None:
+        # Valid acct_ ID passes in validator, resolve_credentials, and StripeClient
+        self.assertEqual(validate_stripe_account("acct_1S1usCKaqasdmIL3"), "acct_1S1usCKaqasdmIL3")
+        self.assertIsNone(validate_stripe_account(None))
+        self.assertIsNone(validate_stripe_account(""))
+        self.assertIsNone(validate_stripe_account("   "))
+
+        with patch.dict(os.environ, {"STRIPE_ACCOUNT": "acct_1S1usCKaqasdmIL3"}, clear=False):
+            creds = resolve_credentials()
+            self.assertEqual(creds["stripe_account"], "acct_1S1usCKaqasdmIL3")
+
+        client = StripeClient("sk_test_fake1234567890", stripe_account="acct_1S1usCKaqasdmIL3")
+        self.assertEqual(client.stripe_account, "acct_1S1usCKaqasdmIL3")
+
+        bad_values = [
+            "acct_123\r\nX-Injected: evil",
+            "acct_123\n",
+            "acct_123\x00",
+            "cus_1234567890",
+            "../v1/account",
+            "not_a_stripe_account",
+        ]
+        for bad in bad_values:
+            with self.assertRaises(StripeError, msg=f"validate_stripe_account failed to reject {bad!r}"):
+                validate_stripe_account(bad)
+            with self.assertRaises(StripeError, msg=f"StripeClient failed to reject {bad!r}"):
+                StripeClient("sk_test_fake1234567890", stripe_account=bad)
+            with patch.dict(os.environ, {"STRIPE_ACCOUNT": bad}, clear=False):
+                with self.assertRaises(StripeError, msg=f"resolve_credentials failed to reject {bad!r}"):
+                    resolve_credentials()
+
+        # CLI doctor --live --json returns clean JSON StripeError (no traceback) on CRLF STRIPE_ACCOUNT
+        with patch.dict(
+            os.environ,
+            {
+                "STRIPE_SECRET_KEY": "sk_test_fake1234567890",
+                "STRIPE_ACCOUNT": "acct_123\r\nX-Injected: evil",
+            },
+            clear=False,
+        ):
+            buf = io.StringIO()
+            with patch("sys.stdout", buf):
+                rc = cli_main(["doctor", "--live", "--json"])
+            self.assertEqual(rc, 1)
+            payload = json.loads(buf.getvalue())
+            self.assertFalse(payload["ok"])
+            self.assertIn("control characters", payload["error"])
+
+    def test_subscription_radar_mrr_multiplies_quantity_and_sums_all_items(self) -> None:
+        client = FakeStripeClient(
+            responses={
+                "/v1/subscriptions": [
+                    {
+                        "id": "sub_qty_single",
+                        "status": "active",
+                        "customer": {"id": "cus_1", "email": "qty@example.com", "name": "Qty Co"},
+                        "items": {
+                            "data": [
+                                {
+                                    "quantity": 2,
+                                    "current_period_end": 1796100000,
+                                    "price": {
+                                        "id": "price_seat",
+                                        "unit_amount": 4900,
+                                        "currency": "usd",
+                                        "recurring": {"interval": "month", "interval_count": 1},
+                                    },
+                                }
+                            ]
+                        },
+                    },
+                    {
+                        "id": "sub_multi_item",
+                        "status": "active",
+                        "customer": {"id": "cus_2", "email": "multi@example.com", "name": "Multi Co"},
+                        "items": {
+                            "data": [
+                                {
+                                    "quantity": 3,
+                                    "price": {
+                                        "id": "price_annual",
+                                        "unit_amount": 12000,
+                                        "currency": "usd",
+                                        "recurring": {"interval": "year", "interval_count": 1},
+                                    },
+                                },
+                                {
+                                    # Missing quantity defaults to 1
+                                    "price": {
+                                        "id": "price_addon",
+                                        "unit_amount": 1500,
+                                        "currency": "usd",
+                                        "recurring": {"interval": "month", "interval_count": 1},
+                                    },
+                                },
+                                {
+                                    # Zero quantity contributes 0
+                                    "quantity": 0,
+                                    "price": {
+                                        "id": "price_zero_seats",
+                                        "unit_amount": 5000,
+                                        "currency": "usd",
+                                        "recurring": {"interval": "month", "interval_count": 1},
+                                    },
+                                },
+                            ]
+                        },
+                    },
+                ]
+            }
+        )
+        radar = scan_subscription_radar(client)
+        # 4900*2 (9800) + 12000*3/12 (3000) + 1500*1 (1500) + 5000*0 (0) = 14300 cents ($143.00 USD)
+        self.assertEqual(radar["summary"]["mrr_cents_by_currency"]["usd"], 14300)
+        self.assertEqual(radar["summary"]["mrr_formatted"]["usd"], "$143.00 USD")
+
+    def test_verify_webhook_any_style_fails_closed_on_unsafe_thin_event(self) -> None:
+        secret = "whsec_stage4_thin_safety_secret"
+        ts = 1796216400
+        unsafe_payloads = [
+            json.dumps(
+                {
+                    "id": "evt_2UnsafeExternalUrl",
+                    "object": "v2.core.event",
+                    "type": "v1.billing.meter.error_report_triggered",
+                    "related_object": {
+                        "id": "mtr_123",
+                        "type": "billing.meter",
+                        "url": "https://evil.example/v1/billing/meters/mtr_123",
+                    },
+                }
+            ),
+            json.dumps(
+                {
+                    "id": "evt_2TraversalUrl",
+                    "object": "v2.core.event",
+                    "type": "v1.billing.meter.error_report_triggered",
+                    "related_object": {
+                        "id": "mtr_123",
+                        "type": "billing.meter",
+                        "url": "/v1/billing/../../admin",
+                    },
+                }
+            ),
+        ]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            sfile = Path(tmp) / "whsec.txt"
+            sfile.write_text(secret, encoding="utf-8")
+
+            for idx, raw_payload in enumerate(unsafe_payloads):
+                signed = sign_stripe_webhook_payload(raw_payload, secret, timestamp=ts)
+                # Direct Python API in default (any) mode must fail closed
+                res = verify_stripe_webhook_signature(
+                    raw_payload,
+                    signed["stripe_signature"],
+                    secret,
+                    now_timestamp=ts,
+                    expected_style=None,
+                )
+                self.assertFalse(res["ok"])
+                self.assertFalse(res["valid"])
+                self.assertEqual(res["reason"], "invalid_thin_event_payload")
+                self.assertEqual(res["event_style"], "thin")
+                self.assertFalse(res["thin_event_valid"])
+
+                # CLI verify-webhook --event-style any must also exit 1 with invalid_thin_event_payload
+                pfile = Path(tmp) / f"unsafe_{idx}.json"
+                pfile.write_text(raw_payload, encoding="utf-8")
+                buf = io.StringIO()
+                with patch("sys.stdout", buf):
+                    rc = cli_main(
+                        [
+                            "verify-webhook",
+                            "--payload",
+                            f"@{pfile}",
+                            "--signature",
+                            signed["stripe_signature"],
+                            "--secret-file",
+                            str(sfile),
+                            "--now",
+                            str(ts),
+                            "--event-style",
+                            "any",
+                            "--json",
+                        ]
+                    )
+                self.assertEqual(rc, 1)
+                cli_out = json.loads(buf.getvalue())
+                self.assertFalse(cli_out["ok"])
+                self.assertFalse(cli_out["valid"])
+                self.assertEqual(cli_out["reason"], "invalid_thin_event_payload")
+
+    def test_catalog_audit_emits_single_summary_warning_for_missing_lookup_keys(self) -> None:
+        client_missing = FakeStripeClient(
+            responses={
+                "/v1/products": [
+                    {
+                        "id": "prod_1",
+                        "name": "Pro Plan",
+                        "description": "Monthly and annual Pro plan.",
+                        "active": True,
+                    }
+                ],
+                "/v1/prices": [
+                    {
+                        "id": "price_1",
+                        "product": "prod_1",
+                        "currency": "usd",
+                        "unit_amount": 1900,
+                        "recurring": {"interval": "month", "interval_count": 1},
+                        "lookup_key": None,
+                        "active": True,
+                    },
+                    {
+                        "id": "price_2",
+                        "product": "prod_1",
+                        "currency": "usd",
+                        "unit_amount": 19000,
+                        "recurring": {"interval": "year", "interval_count": 1},
+                        "lookup_key": "",
+                        "active": True,
+                    },
+                ],
+                "/v1/payment_links": [],
+            }
+        )
+        res_missing = audit_catalog(client_missing)
+        self.assertTrue(res_missing["ok"])
+        self.assertEqual(res_missing["summary"]["active_prices_missing_lookup_key"], 2)
+        self.assertEqual(res_missing["summary"]["warning_count"], 1)
+        self.assertEqual(len(res_missing["warnings"]), 1)
+        self.assertEqual(res_missing["warnings"][0]["kind"], "active_prices_missing_lookup_key")
+        self.assertEqual(res_missing["warnings"][0]["count"], 2)
+
+        client_clean = FakeStripeClient(
+            responses={
+                "/v1/products": [
+                    {
+                        "id": "prod_1",
+                        "name": "Pro Plan",
+                        "description": "Monthly Pro plan.",
+                        "active": True,
+                    }
+                ],
+                "/v1/prices": [
+                    {
+                        "id": "price_1",
+                        "product": "prod_1",
+                        "currency": "usd",
+                        "unit_amount": 1900,
+                        "recurring": {"interval": "month", "interval_count": 1},
+                        "lookup_key": "pro_monthly_usd",
+                        "active": True,
+                    }
+                ],
+                "/v1/payment_links": [],
+            }
+        )
+        res_clean = audit_catalog(client_clean)
+        self.assertTrue(res_clean["ok"])
+        self.assertEqual(res_clean["summary"]["active_prices_missing_lookup_key"], 0)
+        self.assertEqual(res_clean["summary"]["warning_count"], 0)
+        self.assertEqual(res_clean["warnings"], [])
 
 
 if __name__ == "__main__":

@@ -58,6 +58,19 @@ def validate_stripe_id(value: str, *, expected_prefix: str | tuple[str, ...] | N
     return cleaned
 
 
+def validate_stripe_account(value: str | None, *, field_name: str = "stripe_account") -> str | None:
+    """Validate an optional Stripe-Account header value (reject control chars and enforce acct_ ID format)."""
+    if value is None:
+        return None
+    raw = str(value)
+    if _HEADER_CONTROL_RE.search(raw):
+        raise StripeError(f"Invalid {field_name} value: control characters are not allowed.")
+    cleaned = raw.strip()
+    if not cleaned:
+        return None
+    return validate_stripe_id(cleaned, expected_prefix="acct_", field_name=field_name)
+
+
 class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
     """Refuse all automatic HTTP redirects so Authorization headers or SSRF probes never follow 3xx responses."""
 
@@ -365,7 +378,7 @@ def resolve_credentials(
     webhook_secret = (source.get("STRIPE_WEBHOOK_SECRET") or "").strip()
     env_api_version = (source.get("STRIPE_API_VERSION") or "").strip()
     ver_info = resolve_api_version(api_version_override, env_value=env_api_version or None)
-    stripe_account = (source.get("STRIPE_ACCOUNT") or "").strip()
+    stripe_account = validate_stripe_account(source.get("STRIPE_ACCOUNT"), field_name="stripe_account")
     base_url = (source.get("STRIPE_BASE_URL") or DEFAULT_BASE_URL).strip().rstrip("/")
     info = classify_key(secret_key)
     return {
@@ -591,7 +604,7 @@ class StripeClient:
                     if api_version_source
                     else ("default_pin" if cleaned_ver == DEFAULT_STRIPE_API_VERSION else "override")
                 )
-        self.stripe_account = stripe_account
+        self.stripe_account = validate_stripe_account(stripe_account, field_name="stripe_account")
         self.timeout = timeout
 
     def require_mutation_gate(self, *, allow_live: bool = False) -> None:
