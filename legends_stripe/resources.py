@@ -79,11 +79,17 @@ def _bounded_parts(value: Any) -> list[str] | None:
     return parts
 
 
+def _is_link_or_junction(path: Path) -> bool:
+    """Return True if path is a symlink or Windows NTFS directory junction."""
+    is_junc = getattr(path, "is_junction", None)
+    return path.is_symlink() or bool(callable(is_junc) and is_junc())
+
+
 def _safe_join(base: Path, parts: list[str]) -> Path | None:
     node = base
     for part in parts:
         node = node / part
-        if node.is_symlink():
+        if _is_link_or_junction(node):
             return None
     try:
         anchor = base.resolve()
@@ -176,7 +182,7 @@ def _list_files(pack_dir: Path) -> tuple[list[str], bool]:
             return sorted(found), True
         for child in children:
             name = child.name
-            if not name or name.startswith(".") or child.is_symlink():
+            if not name or name.startswith(".") or _is_link_or_junction(child):
                 continue
             if child.is_dir():
                 stack.append(child)
@@ -225,7 +231,7 @@ def resolve() -> dict[str, Any]:
     manifest_path = root / PACK_MANIFEST_RELATIVE
     manifest, note = (None, None)
     pack_manifest = None
-    if manifest_path.is_file() and not manifest_path.is_symlink():
+    if manifest_path.is_file() and not _is_link_or_junction(manifest_path):
         pack_manifest = str(manifest_path)
         manifest, note = _read_manifest(manifest_path)
     pack_dir = root / KNOWLEDGE_RELATIVE

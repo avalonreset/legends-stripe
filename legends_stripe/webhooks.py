@@ -20,14 +20,18 @@ from .api import (
     build_safe_opener,
     plan_digest,
     resolve_public_https_host,
+    scrub_secrets,
     validate_public_https_host,
     validate_stripe_id,
 )
 
 EXPECTED_STRIPE_CNAME = "hosted-checkout.stripecdn.com"
 _V2_THIN_OBJECT_TYPES = {"v2.core.event", "v2.core.event_notification", "event_notification"}
+_CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f]")
 _SAFE_EVENT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{3,128}$")
+_SAFE_V2_EVENT_ID_RE = re.compile(r"^evt_[A-Za-z0-9_-]{1,124}$")
 _SAFE_STRIPE_PATH_RE = re.compile(r"^/v[12]/[A-Za-z0-9_./-]+$")
+_STRIPE_API_ORIGIN = "https://api.stripe.com"
 
 DNS_RCODE_MAP = {
     0: "NOERROR",
@@ -60,6 +64,23 @@ def sign_stripe_webhook_payload(
         "stripe_signature_header": header,
         "payload_sha256": hashlib.sha256(raw_bytes).hexdigest(),
     }
+
+
+def _normalize_safe_stripe_path(rel_url: Any) -> str | None:
+    """Normalize a safe relative /v[12]/... path or canonical https://api.stripe.com/v[12]/... URL."""
+    if not isinstance(rel_url, str) or _CONTROL_CHAR_RE.search(rel_url) or not rel_url.isascii():
+        return None
+    candidate = rel_url.strip()
+    if candidate.startswith(f"{_STRIPE_API_ORIGIN}/v"):
+        candidate = candidate[len(_STRIPE_API_ORIGIN):]
+    if not _SAFE_STRIPE_PATH_RE.fullmatch(candidate):
+        return None
+    if "//" in candidate:
+        return None
+    segments = candidate.lstrip("/").split("/")
+    if any(seg in ("", ".", "..") for seg in segments):
+        return None
+    return candidate
 
 
 def inspect_webhook_event_payload(payload: str | bytes) -> dict[str, Any]:
@@ -95,7 +116,7 @@ def inspect_webhook_event_payload(payload: str | bytes) -> dict[str, Any]:
         safe_event_id: str | None = None
         if not isinstance(event_id, str) or not event_id.strip():
             issues.append("Thin event notification is missing required string 'id'.")
-        elif not _SAFE_EVENT_ID_RE.fullmatch(event_id.strip()):
+        elif _CONTROL_CHAR_RE.search(event_id) or not event_id.isascii() or not _SAFE_EVENT_ID_RE.fullmatch(event_id.strip()):
             issues.append("Thin event 'id' contains unexpected characters.")
         else:
             safe_event_id = event_id.strip()
@@ -112,19 +133,27 @@ def inspect_webhook_event_payload(payload: str | bytes) -> dict[str, Any]:
                 rel_id = related_raw.get("id")
                 rel_type = related_raw.get("type")
                 rel_url = related_raw.get("url")
-                if rel_url is not None:
+                safe_rel_id: str | None = None
+                if rel_id is not None:
                     if (
-                        isinstance(rel_url, str)
-                        and _SAFE_STRIPE_PATH_RE.fullmatch(rel_url.strip())
-                        and ".." not in rel_url
+                        isinstance(rel_id, str)
+                        and not _CONTROL_CHAR_RE.search(rel_id)
+                        and rel_id.isascii()
+                        and _SAFE_EVENT_ID_RE.fullmatch(rel_id.strip())
                     ):
-                        safe_related_url = rel_url.strip()
+                        safe_rel_id = rel_id.strip()
                     else:
-                        issues.append("Thin event 'related_object.url' is not a safe relative Stripe /v1/ or /v2/ path.")
+                        issues.append("Thin event 'related_object.id' is not a safe Stripe resource identifier.")
+                if rel_url is not None:
+                    normalized_url = _normalize_safe_stripe_path(rel_url)
+                    if normalized_url is not None:
+                        safe_related_url = normalized_url
+                    else:
+                        issues.append("Thin event 'related_object.url' is not a safe Stripe /v1/ or /v2/ path.")
                 if not rel_type or not isinstance(rel_type, str):
                     issues.append("Thin event 'related_object' is missing string 'type'.")
                 related_summary = {
-                    "id": rel_id if isinstance(rel_id, str) else None,
+                    "id": safe_rel_id,
                     "type": rel_type if isinstance(rel_type, str) else None,
                     "url": safe_related_url,
                 }
@@ -180,10 +209,18 @@ def inspect_webhook_event_payload(payload: str | bytes) -> dict[str, Any]:
 
 
 def fetch_v2_event(client: StripeClient, event_id: str) -> dict[str, Any]:
-    """Retrieve a full Stripe v2 thin event object via GET /v2/core/events/{id}."""
-    cleaned = (event_id or "").strip()
-    if not _SAFE_EVENT_ID_RE.fullmatch(cleaned):
-        raise StripeError(f"Invalid Stripe v2 event ID format: {cleaned!r}")
+    """Retrieve a full Stripe v2 thin event object via GET /v2/core/events/{id}.
+
+    Stripe /v2/ endpoints require an explicit Stripe-Version header; StripeClient.request()
+    automatically falls back to DEFAULT_STRIPE_API_VERSION when the client uses the
+    STRIPE_API_VERSION=account opt-out.
+    """
+    raw = str(event_id or "")
+    if _CONTROL_CHAR_RE.search(raw) or not raw.isascii():
+        raise StripeError(f"Invalid Stripe v2 event ID format: {scrub_secrets(raw)!r}")
+    cleaned = raw.strip()
+    if not _SAFE_V2_EVENT_ID_RE.fullmatch(cleaned):
+        raise StripeError(f"Invalid Stripe v2 event ID format (expected evt_...): {scrub_secrets(cleaned)!r}")
     return client.request("GET", f"/v2/core/events/{cleaned}")
 
 

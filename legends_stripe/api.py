@@ -28,6 +28,7 @@ FORBIDDEN_STATEMENT_CHARS = set("<>\\'\"*")
 MAX_FILE_BYTES = 1024 * 1024
 MAX_RESPONSE_BYTES = 10 * 1024 * 1024
 STRIPE_ID_RE = re.compile(r"^[a-z]{2,10}_[A-Za-z0-9_]{1,120}$")
+_STRIPE_VERSION_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}(?:\.[A-Za-z0-9_-]{1,32})?$")
 _HEADER_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
 _SECRET_SCRUB_RE = re.compile(r"\b(?:sk_live_|sk_test_|rk_live_|rk_test_|whsec_)[A-Za-z0-9_]+")
 _CGNAT_NET = ipaddress.ip_network("100.64.0.0/10")
@@ -69,6 +70,30 @@ def validate_stripe_account(value: str | None, *, field_name: str = "stripe_acco
     if not cleaned:
         return None
     return validate_stripe_id(cleaned, expected_prefix="acct_", field_name=field_name)
+
+
+def validate_api_version(value: str | None, *, field_name: str = "api_version") -> str | None:
+    """Validate a raw Stripe-Version value before stripping (reject control/non-ASCII chars and enforce ASCII allowlist)."""
+    if value is None:
+        return None
+    raw = str(value)
+    if _HEADER_CONTROL_RE.search(raw):
+        raise StripeError(f"Invalid {field_name} value: control characters are not allowed.")
+    if not raw.isascii():
+        raise StripeError(
+            f"Invalid {field_name} value {scrub_secrets(raw)!r}: non-ASCII characters are not allowed."
+        )
+    cleaned = raw.strip()
+    if not cleaned:
+        return None
+    if cleaned.lower() == ACCOUNT_API_VERSION_OPT_OUT:
+        return ACCOUNT_API_VERSION_OPT_OUT
+    if not _STRIPE_VERSION_RE.fullmatch(cleaned):
+        raise StripeError(
+            f"Invalid {field_name} value {scrub_secrets(cleaned)!r}: "
+            "expected YYYY-MM-DD[.release] ASCII token or 'account'."
+        )
+    return cleaned
 
 
 class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -190,24 +215,30 @@ _MACOS_SYSTEM_SYMLINKS = {
 }
 
 
+def _is_link_or_junction(path: Path) -> bool:
+    """Return True if path is a symlink or Windows NTFS directory junction."""
+    is_junc = getattr(path, "is_junction", None)
+    return path.is_symlink() or bool(callable(is_junc) and is_junc())
+
+
 def _reject_symlink_chain(path: Path) -> None:
-    """Refuse symlinks on the target path or any non-system parent directory (CWE-59)."""
+    """Refuse symlinks and NTFS junctions on the target path or any non-system parent directory (CWE-59)."""
     raw = Path(path).expanduser()
-    if raw.is_symlink():
-        raise StripeError(f"Refusing to operate on symlink path: {raw}")
+    if _is_link_or_junction(raw):
+        raise StripeError(f"Refusing to operate on symlink or junction path: {raw}")
     for parent in raw.absolute().parents:
         if sys.platform == "darwin" and parent in _MACOS_SYSTEM_SYMLINKS:
             continue
-        if parent.is_symlink():
-            raise StripeError(f"Refusing to traverse symlinked directory: {parent}")
+        if _is_link_or_junction(parent):
+            raise StripeError(f"Refusing to traverse symlinked or junction directory: {parent}")
 
 
 def safe_read_text_file(path: str | Path, *, max_bytes: int = MAX_FILE_BYTES, label: str = "file") -> tuple[Path, str]:
-    """Read a regular UTF-8 file after verifying it is not a symlink and does not exceed max_bytes."""
+    """Read a regular UTF-8 file after verifying it is not a symlink or junction and does not exceed max_bytes."""
     raw_path = Path(path).expanduser()
     _reject_symlink_chain(raw_path)
     target = raw_path.resolve()
-    if not target.is_file() or target.is_symlink():
+    if not target.is_file() or _is_link_or_junction(target):
         raise StripeError(f"Requested {label} does not exist or is not a regular file: {target}")
     size = target.stat().st_size
     if size > max_bytes:
@@ -216,12 +247,12 @@ def safe_read_text_file(path: str | Path, *, max_bytes: int = MAX_FILE_BYTES, la
 
 
 def safe_write_text_file(path_str: str | Path, content: str, *, overwrite: bool = False) -> str:
-    """Write a single UTF-8 report file safely without following symlinks or silently overwriting existing files."""
+    """Write a single UTF-8 report file safely without following symlinks/junctions or silently overwriting existing files."""
     raw_path = Path(path_str).expanduser()
     _reject_symlink_chain(raw_path)
     target = raw_path.resolve()
-    if target.exists() and target.is_symlink():
-        raise StripeError(f"Refusing to write to symlink path: {target}")
+    if target.exists() and _is_link_or_junction(target):
+        raise StripeError(f"Refusing to write to symlink or junction path: {target}")
     target.parent.mkdir(parents=True, exist_ok=True)
     if overwrite:
         with target.open("w", encoding="utf-8") as handle:
@@ -316,40 +347,35 @@ def resolve_api_version(
     env_value: str | None = None,
 ) -> dict[str, Any]:
     """Resolve effective Stripe-Version header and provenance (default_pin, env, cli, or account opt-out)."""
-    raw_cli = (cli_override or "").strip() if cli_override is not None else ""
-    raw_env = (env_value or "").strip() if env_value is not None else ""
-
-    if raw_cli:
-        if _HEADER_CONTROL_RE.search(raw_cli):
-            raise StripeError("Invalid --api-version value: control characters are not allowed.")
-        if raw_cli.lower() == ACCOUNT_API_VERSION_OPT_OUT:
+    cli_ver = validate_api_version(cli_override, field_name="--api-version")
+    if cli_ver is not None:
+        if cli_ver == ACCOUNT_API_VERSION_OPT_OUT:
             return {
                 "api_version": None,
                 "source": "account",
-                "raw": raw_cli,
+                "raw": cli_ver,
                 "default_pin": DEFAULT_STRIPE_API_VERSION,
             }
         return {
-            "api_version": raw_cli,
+            "api_version": cli_ver,
             "source": "cli",
-            "raw": raw_cli,
+            "raw": cli_ver,
             "default_pin": DEFAULT_STRIPE_API_VERSION,
         }
 
-    if raw_env:
-        if _HEADER_CONTROL_RE.search(raw_env):
-            raise StripeError("Invalid STRIPE_API_VERSION value: control characters are not allowed.")
-        if raw_env.lower() == ACCOUNT_API_VERSION_OPT_OUT:
+    env_ver = validate_api_version(env_value, field_name="STRIPE_API_VERSION")
+    if env_ver is not None:
+        if env_ver == ACCOUNT_API_VERSION_OPT_OUT:
             return {
                 "api_version": None,
                 "source": "account",
-                "raw": raw_env,
+                "raw": env_ver,
                 "default_pin": DEFAULT_STRIPE_API_VERSION,
             }
         return {
-            "api_version": raw_env,
+            "api_version": env_ver,
             "source": "env",
-            "raw": raw_env,
+            "raw": env_ver,
             "default_pin": DEFAULT_STRIPE_API_VERSION,
         }
 
@@ -376,8 +402,7 @@ def resolve_credentials(
     secret_key = (source.get("STRIPE_SECRET_KEY") or source.get("STRIPE_API_KEY") or "").strip()
     publishable_key = (source.get("STRIPE_PUBLISHABLE_KEY") or "").strip()
     webhook_secret = (source.get("STRIPE_WEBHOOK_SECRET") or "").strip()
-    env_api_version = (source.get("STRIPE_API_VERSION") or "").strip()
-    ver_info = resolve_api_version(api_version_override, env_value=env_api_version or None)
+    ver_info = resolve_api_version(api_version_override, env_value=source.get("STRIPE_API_VERSION"))
     stripe_account = validate_stripe_account(source.get("STRIPE_ACCOUNT"), field_name="stripe_account")
     base_url = (source.get("STRIPE_BASE_URL") or DEFAULT_BASE_URL).strip().rstrip("/")
     info = classify_key(secret_key)
@@ -587,22 +612,23 @@ class StripeClient:
         self.key_info = info
         self.mode = info["mode"]
         self.base_url = base_url.rstrip("/")
-        if api_version is None or str(api_version).strip().lower() == ACCOUNT_API_VERSION_OPT_OUT:
+        if api_version is None:
             self.api_version: str | None = None
             self.api_version_source = api_version_source or "account"
         else:
-            cleaned_ver = str(api_version).strip()
-            if not cleaned_ver:
+            validated_ver = validate_api_version(api_version, field_name="api_version")
+            if validated_ver is None:
                 self.api_version = DEFAULT_STRIPE_API_VERSION
                 self.api_version_source = api_version_source or "default_pin"
+            elif validated_ver == ACCOUNT_API_VERSION_OPT_OUT:
+                self.api_version = None
+                self.api_version_source = api_version_source or "account"
             else:
-                if _HEADER_CONTROL_RE.search(cleaned_ver):
-                    raise StripeError("Invalid Stripe api_version: control characters are not allowed.")
-                self.api_version = cleaned_ver
+                self.api_version = validated_ver
                 self.api_version_source = (
                     api_version_source
                     if api_version_source
-                    else ("default_pin" if cleaned_ver == DEFAULT_STRIPE_API_VERSION else "override")
+                    else ("default_pin" if validated_ver == DEFAULT_STRIPE_API_VERSION else "override")
                 )
         self.stripe_account = validate_stripe_account(stripe_account, field_name="stripe_account")
         self.timeout = timeout
@@ -623,9 +649,17 @@ class StripeClient:
         *,
         idempotency_key: str | None = None,
     ) -> dict[str, Any]:
-        """Execute an authenticated HTTP request against Stripe API v1."""
+        """Execute an authenticated HTTP request against Stripe API v1 (and read-only /v2/ event retrieval).
+
+        For /v2/* endpoints, Stripe always requires an explicit Stripe-Version header; if the client
+        was configured with STRIPE_API_VERSION=account (self.api_version is None), this method falls
+        back to DEFAULT_STRIPE_API_VERSION. Non-GET/DELETE requests to /v2/* fail closed so v1
+        application/x-www-form-urlencoded bodies are never sent to JSON-only /v2/* endpoints.
+        """
         method_u = method.upper()
         rel = path if path.startswith("/") else "/" + path
+        rel_lower = rel.lower()
+        is_v2 = rel_lower == "/v2" or rel_lower.startswith("/v2/")
         url = self.base_url + rel
         body: bytes | None = None
         headers = {
@@ -633,14 +667,20 @@ class StripeClient:
             "User-Agent": f"legends-stripe/{__version__} (python/{sys.version_info.major}.{sys.version_info.minor})",
             "Accept": "application/json",
         }
-        if self.api_version:
-            headers["Stripe-Version"] = self.api_version
+        effective_api_version = self.api_version or (DEFAULT_STRIPE_API_VERSION if is_v2 else None)
+        if effective_api_version:
+            headers["Stripe-Version"] = effective_api_version
         if self.stripe_account:
             headers["Stripe-Account"] = self.stripe_account
         if method_u in ("GET", "DELETE"):
             if params:
                 query = urllib.parse.urlencode(flatten_stripe_params(params), doseq=True)
                 url = f"{url}{'&' if '?' in url else '?'}{query}"
+        elif is_v2:
+            raise StripeError(
+                f"Stripe /v2/ {method_u} requests require application/json and are not supported by "
+                "the v1 form-encoded StripeClient.request() transport."
+            )
         else:
             body = encode_stripe_form(params)
             headers["Content-Type"] = "application/x-www-form-urlencoded"

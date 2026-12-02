@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from .api import SOFT_LAND_WEBHOOK_EVENTS, StripeError
+from .api import DEFAULT_STRIPE_API_VERSION, SOFT_LAND_WEBHOOK_EVENTS, StripeError
 
 BLUEPRINTS: dict[str, dict[str, str]] = {
     "astro-checkout": {
@@ -15,6 +15,7 @@ BLUEPRINTS: dict[str, dict[str, str]] = {
 import type { APIRoute } from "astro";
 
 const STRIPE_API = "https://api.stripe.com/v1";
+const STRIPE_API_VERSION = "__STRIPE_API_VERSION__";
 
 export const POST: APIRoute = async ({ request, url }) => {
   const secretKey = process.env.STRIPE_SECRET_KEY || import.meta.env.STRIPE_SECRET_KEY || "";
@@ -34,7 +35,10 @@ export const POST: APIRoute = async ({ request, url }) => {
   if (!priceId && lookupKey) {
     const q = new URLSearchParams({ "lookup_keys[0]": lookupKey, active: "true", limit: "1" });
     const priceResp = await fetch(`${STRIPE_API}/prices?${q.toString()}`, {
-      headers: { Authorization: `Bearer ${secretKey}` },
+      headers: {
+        Authorization: `Bearer ${secretKey}`,
+        "Stripe-Version": STRIPE_API_VERSION,
+      },
     });
     const priceData = await priceResp.json();
     const resolved = priceData?.data?.[0];
@@ -90,7 +94,7 @@ export const POST: APIRoute = async ({ request, url }) => {
     headers: { "Content-Type": "application/json" },
   });
 };
-""",
+""".replace("__STRIPE_API_VERSION__", DEFAULT_STRIPE_API_VERSION),
     },
     "astro-webhook": {
         "target_path": "src/pages/api/stripe/webhook.ts",
@@ -178,6 +182,8 @@ export const POST: APIRoute = async ({ request }) => {
 
 import type { APIRoute } from "astro";
 
+const STRIPE_API_VERSION = "__STRIPE_API_VERSION__";
+
 export const POST: APIRoute = async ({ request, url }) => {
   const secretKey = process.env.STRIPE_SECRET_KEY || import.meta.env.STRIPE_SECRET_KEY || "";
   if (!secretKey.startsWith("sk_") && !secretKey.startsWith("rk_")) {
@@ -226,19 +232,19 @@ export const POST: APIRoute = async ({ request, url }) => {
     headers: { "Content-Type": "application/json" },
   });
 };
-""",
+""".replace("__STRIPE_API_VERSION__", DEFAULT_STRIPE_API_VERSION),
     },
     "astro-b2b-invoice": {
         "target_path": "src/pages/api/stripe/b2b-invoice.ts",
         "runtime": "Astro v7 Server Endpoint (TypeScript, zero SDK dependency)",
-        "description": "Issues authenticated orphan-free B2B Hosted Invoices (send_invoice) with 2026-11-18.endive custom_fields guardrails (4 fields, name <= 40, value <= 140).",
+        "description": f"Issues authenticated orphan-free B2B Hosted Invoices (send_invoice) with {DEFAULT_STRIPE_API_VERSION} custom_fields guardrails (4 fields, name <= 40, value <= 140).",
         "code": """export const prerender = false;
 
 import type { APIRoute } from "astro";
 import crypto from "node:crypto";
 
 const STRIPE_API = "https://api.stripe.com/v1";
-const STRIPE_API_VERSION = "2026-11-18.endive";
+const STRIPE_API_VERSION = "__STRIPE_API_VERSION__";
 const EMAIL_RE = /^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$/;
 const SECRET_SCRUB_RE = /\\b(?:sk_live_|sk_test_|rk_live_|rk_test_|whsec_)[A-Za-z0-9_]+/g;
 
@@ -314,7 +320,7 @@ export const POST: APIRoute = async ({ request }) => {
       ["metadata[invoice_reference]", invoiceRef],
     ]);
 
-    // 2. Create Draft send_invoice (enforce 4 custom_fields: name <= 40 chars, value <= 140 chars on 2026-11-18.endive)
+    // 2. Create Draft send_invoice (enforce 4 custom_fields: name <= 40 chars, value <= 140 chars on __STRIPE_API_VERSION__)
     const draft = await postStripeForm(secretKey, "/invoices", [
       ["customer", customer.id],
       ["collection_method", "send_invoice"],
@@ -362,7 +368,7 @@ export const POST: APIRoute = async ({ request }) => {
     );
   }
 };
-""",
+""".replace("__STRIPE_API_VERSION__", DEFAULT_STRIPE_API_VERSION),
     },
     "python-webhook": {
         "target_path": "stripe_webhook_handler.py",

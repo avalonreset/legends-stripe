@@ -14,12 +14,14 @@ from legends_stripe.api import (
     DEFAULT_STRIPE_API_VERSION,
     StripeClient,
     StripeError,
+    _reject_symlink_chain,
     classify_key,
     encode_stripe_form,
     flatten_stripe_params,
     resolve_api_version,
     resolve_credentials,
     scrub_secrets,
+    validate_api_version,
     validate_metadata,
     validate_price_fields,
     validate_product_fields,
@@ -28,7 +30,7 @@ from legends_stripe.api import (
     validate_stripe_account,
     validate_stripe_id,
 )
-from legends_stripe.blueprints import get_blueprint, list_blueprints
+from legends_stripe.blueprints import BLUEPRINTS, get_blueprint, list_blueprints
 from legends_stripe.catalog import (
     audit_catalog,
     diff_catalog_spec,
@@ -51,7 +53,11 @@ from legends_stripe.invoices import (
     validate_invoice_custom_fields,
     void_b2b_invoice,
 )
-from legends_stripe.resources import resolve as resolve_resources, status as resources_status
+from legends_stripe.resources import (
+    _safe_join,
+    resolve as resolve_resources,
+    status as resources_status,
+)
 from legends_stripe.subscriptions import scan_subscription_radar
 from legends_stripe.telemetry import (
     STRIPE_BILLING_PAYG_FEE_PCT,
@@ -1286,6 +1292,261 @@ class Stage4RegressionTests(unittest.TestCase):
         self.assertEqual(res_clean["summary"]["active_prices_missing_lookup_key"], 0)
         self.assertEqual(res_clean["summary"]["warning_count"], 0)
         self.assertEqual(res_clean["warnings"], [])
+
+
+class SecurityAndContractHardeningTests(unittest.TestCase):
+    def test_blueprints_declare_stripe_api_version_and_send_header_on_all_stripe_fetches(self) -> None:
+        expected_decl = f'const STRIPE_API_VERSION = "{DEFAULT_STRIPE_API_VERSION}";'
+        checked_stripe_blueprints: set[str] = set()
+        for name, item in BLUEPRINTS.items():
+            code = item["code"]
+            self.assertNotIn("__STRIPE_API_VERSION__", code, f"Unresolved placeholder in blueprint {name}")
+            uses_stripe_api = "api.stripe.com" in code or "STRIPE_API_VERSION" in code or "Stripe-Version" in code
+            if uses_stripe_api:
+                checked_stripe_blueprints.add(name)
+                self.assertIn(
+                    expected_decl,
+                    code,
+                    f"Blueprint {name} uses Stripe API / STRIPE_API_VERSION without declaring {expected_decl}",
+                )
+                fetch_count = code.count("await fetch(")
+                header_count = code.count('"Stripe-Version": STRIPE_API_VERSION')
+                self.assertGreaterEqual(fetch_count, 1, f"Blueprint {name} expected at least one fetch() call")
+                self.assertEqual(
+                    fetch_count,
+                    header_count,
+                    f"Blueprint {name} has {fetch_count} fetch() calls but only {header_count} Stripe-Version headers",
+                )
+        self.assertEqual(checked_stripe_blueprints, {"astro-checkout", "astro-portal", "astro-b2b-invoice"})
+        self.assertEqual(get_blueprint("astro-checkout")["code"].count("await fetch("), 2)
+
+    def test_api_version_validation_rejects_raw_control_chars_non_ascii_and_invalid_tokens(self) -> None:
+        # Valid inputs
+        self.assertIsNone(validate_api_version(None))
+        self.assertIsNone(validate_api_version(""))
+        self.assertIsNone(validate_api_version("   "))
+        self.assertEqual(validate_api_version("2026-11-18.endive"), "2026-11-18.endive")
+        self.assertEqual(validate_api_version(" 2025-03-31.basil "), "2025-03-31.basil")
+        self.assertEqual(validate_api_version("2024-06-20"), "2024-06-20")
+        self.assertEqual(validate_api_version("account"), "account")
+        self.assertEqual(validate_api_version("ACCOUNT"), "account")
+
+        fake_live_secret = "sk_" + "live_dummy123456789012"
+        bad_values = [
+            "2026-11-18.endive\r\n",
+            "2026-11-18.endive\n",
+            "2026-11-18.endive\t",
+            "account\r\n",
+            "2026-11-18.endive\x00",
+            "2026-11-18.endive\u2028X-Injected: 1",
+            "2026-11-18.endive\u2028",
+            "2026-11-18.endive\u20ac",
+            "2026-11-18.endive\x85",
+            "not-a-version",
+            "2026-11-18.endive extra",
+            "2026/11/18",
+            fake_live_secret,
+        ]
+        for bad in bad_values:
+            with self.assertRaises(StripeError, msg=f"validate_api_version failed to reject {bad!r}") as ctx:
+                validate_api_version(bad)
+            if bad == fake_live_secret:
+                self.assertNotIn(fake_live_secret, str(ctx.exception))
+                self.assertIn("[REDACTED_STRIPE_SECRET]", str(ctx.exception))
+
+            with self.assertRaises(StripeError, msg=f"resolve_api_version failed to reject {bad!r}"):
+                resolve_api_version(bad)
+
+            with self.assertRaises(StripeError, msg=f"StripeClient failed to reject {bad!r}"):
+                StripeClient("sk_test_fake1234567890", api_version=bad)
+
+            with patch.dict(os.environ, {"STRIPE_API_VERSION": bad}, clear=False):
+                with self.assertRaises(StripeError, msg=f"resolve_credentials failed to reject {bad!r}"):
+                    resolve_credentials()
+
+        # CLI doctor --api-version with non-ASCII U+2028 returns clean JSON StripeError (no UnicodeEncodeError)
+        buf = io.StringIO()
+        with patch("sys.stdout", buf):
+            rc = cli_main(["doctor", "--api-version", "2026-11-18.endive\u2028X-Injected: 1", "--json"])
+        self.assertEqual(rc, 1)
+        payload = json.loads(buf.getvalue())
+        self.assertFalse(payload["ok"])
+        self.assertIn("non-ASCII", payload["error"])
+
+    def test_v2_requests_always_send_stripe_version_and_guard_non_get_delete_methods(self) -> None:
+        captured: list[tuple[str, str, dict[str, str]]] = []
+
+        class _FakeResponse:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, _n: int = -1) -> bytes:
+                return b'{"id":"evt_v2_header_test","object":"v2.core.event"}'
+
+        class _FakeOpener:
+            def open(self, req, timeout: int = 30):
+                captured.append((req.get_method(), req.full_url, {k.lower(): v for k, v in req.header_items()}))
+                return _FakeResponse()
+
+        # Account opt-out omits Stripe-Version on /v1/* but MUST fall back to DEFAULT_STRIPE_API_VERSION on /v2/*
+        acct_client = StripeClient("sk_test_fake1234567890", api_version="account")
+        with patch("legends_stripe.api.build_safe_opener", return_value=_FakeOpener()):
+            acct_client.request("GET", "/v1/account")
+            fetch_v2_event(acct_client, "evt_v2_header_test")
+
+        self.assertNotIn("stripe-version", captured[0][2])
+        self.assertEqual(captured[1][0], "GET")
+        self.assertTrue(captured[1][1].endswith("/v2/core/events/evt_v2_header_test"))
+        self.assertEqual(captured[1][2].get("stripe-version"), DEFAULT_STRIPE_API_VERSION)
+
+        # Explicit non-default pin is preserved on /v2/*
+        pinned_client = StripeClient("sk_test_fake1234567890", api_version="2025-03-31.basil")
+        with patch("legends_stripe.api.build_safe_opener", return_value=_FakeOpener()):
+            fetch_v2_event(pinned_client, "evt_v2_header_test")
+        self.assertEqual(captured[2][2].get("stripe-version"), "2025-03-31.basil")
+
+        # Non-GET/DELETE requests to /v2/* fail closed before opening any connection
+        opener_called = False
+
+        class _ExplodingOpener:
+            def open(self, req, timeout: int = 30):
+                nonlocal opener_called
+                opener_called = True
+                raise AssertionError("Should never send v1 form-encoded request to /v2/*")
+
+        with patch("legends_stripe.api.build_safe_opener", return_value=_ExplodingOpener()):
+            for method in ("POST", "PUT", "PATCH"):
+                with self.assertRaises(StripeError) as ctx:
+                    pinned_client.request(method, "/v2/billing/meter_events", {"event_name": "api_req"})
+                self.assertIn("application/json", str(ctx.exception))
+        self.assertFalse(opener_called)
+
+    def test_fetch_v2_event_requires_evt_prefix_and_scrubs_secrets_in_errors(self) -> None:
+        v2_client = FakeStripeClient(
+            responses={
+                ("GET", "/v2/core/events/evt_valid_123"): {"id": "evt_valid_123", "object": "v2.core.event"}
+            }
+        )
+        self.assertEqual(fetch_v2_event(v2_client, "evt_valid_123")["id"], "evt_valid_123")
+
+        fake_sk = "sk_" + "live_secretkey123456789"
+        fake_rk = "rk_" + "live_restricted12345678"
+        fake_wh = "whsec_" + "secretvalue1234567890!"
+        for bad_id in ("cus_123456789", "acct_123456789", "evt_", "evt_123\r\n", fake_sk, fake_rk, fake_wh):
+            with self.assertRaises(StripeError, msg=f"fetch_v2_event failed to reject {bad_id!r}") as ctx:
+                fetch_v2_event(v2_client, bad_id)
+            err_text = str(ctx.exception)
+            if bad_id in (fake_sk, fake_rk, fake_wh):
+                self.assertNotIn(bad_id.rstrip("!"), err_text)
+                self.assertIn("[REDACTED_STRIPE_SECRET]", err_text)
+
+    def test_thin_event_related_object_id_validation_and_canonical_url_normalization(self) -> None:
+        secret = "whsec_thin_l02_test_secret"
+        ts = 1796216400
+
+        # 1. Canonical https://api.stripe.com/v2/... URL is accepted and normalized to /v2/...
+        canonical_payload = json.dumps(
+            {
+                "id": "evt_test_canonical_url",
+                "object": "v2.core.event_notification",
+                "type": "v1.billing.meter.error_report_triggered",
+                "related_object": {
+                    "id": "mtr_test_12345",
+                    "type": "billing.meter",
+                    "url": "https://api.stripe.com/v2/billing/meter_events/mtr_test_12345",
+                },
+            }
+        )
+        signed = sign_stripe_webhook_payload(canonical_payload, secret, timestamp=ts)
+        res = verify_stripe_webhook_signature(
+            canonical_payload, signed["stripe_signature"], secret, now_timestamp=ts
+        )
+        self.assertTrue(res["ok"])
+        self.assertTrue(res["valid"])
+        self.assertTrue(res["thin_event_valid"])
+        self.assertEqual(res["related_object"]["id"], "mtr_test_12345")
+        self.assertEqual(res["related_object"]["url"], "/v2/billing/meter_events/mtr_test_12345")
+        self.assertEqual(res["retrieval"]["related_object_url"], "/v2/billing/meter_events/mtr_test_12345")
+
+        # 2. Invalid related_object.id fails closed (traversal, control chars, non-string)
+        for bad_rel_id in ("../../admin", "mtr_123\r\n", 12345):
+            bad_id_payload = json.dumps(
+                {
+                    "id": "evt_test_bad_rel_id",
+                    "object": "v2.core.event_notification",
+                    "type": "v1.billing.meter.error_report_triggered",
+                    "related_object": {
+                        "id": bad_rel_id,
+                        "type": "billing.meter",
+                        "url": "/v1/billing/meters/mtr_1",
+                    },
+                }
+            )
+            insp = inspect_webhook_event_payload(bad_id_payload)
+            self.assertFalse(insp["thin_event_valid"])
+            self.assertIsNone(insp["related_object"]["id"])
+            bad_sig = sign_stripe_webhook_payload(bad_id_payload, secret, timestamp=ts)
+            bad_res = verify_stripe_webhook_signature(
+                bad_id_payload, bad_sig["stripe_signature"], secret, now_timestamp=ts
+            )
+            self.assertFalse(bad_res["ok"])
+            self.assertFalse(bad_res["valid"])
+            self.assertEqual(bad_res["reason"], "invalid_thin_event_payload")
+
+        # 3. Unsafe related_object.url segments (//, ., .., spoofed origin, http) fail closed
+        unsafe_urls = [
+            "/v1/billing//meters/mtr_1",
+            "/v1/billing/./meters/mtr_1",
+            "/v1/billing/../admin",
+            "https://api.stripe.com/v1/billing/../../admin",
+            "https://api.stripe.com.evil.example/v1/billing/meters/mtr_1",
+            "http://api.stripe.com/v1/billing/meters/mtr_1",
+            "/v1/billing/meters/mtr_1\r\n",
+        ]
+        for bad_url in unsafe_urls:
+            bad_url_payload = json.dumps(
+                {
+                    "id": "evt_test_bad_url_seg",
+                    "object": "v2.core.event_notification",
+                    "type": "v1.billing.meter.error_report_triggered",
+                    "related_object": {
+                        "id": "mtr_123",
+                        "type": "billing.meter",
+                        "url": bad_url,
+                    },
+                }
+            )
+            insp = inspect_webhook_event_payload(bad_url_payload)
+            self.assertFalse(insp["thin_event_valid"], f"Failed to reject unsafe related_object.url: {bad_url!r}")
+            self.assertIsNone(insp["related_object"]["url"])
+            self.assertIsNone(insp["retrieval"]["related_object_url"])
+
+    def test_docs_version_hygiene_and_ntfs_junction_rejection(self) -> None:
+        root = Path(__file__).resolve().parents[1]
+        kp_text = (root / "docs" / "KNOWLEDGE-PACK.md").read_text(encoding="utf-8")
+        self.assertNotIn("0.1.1", kp_text)
+        self.assertIn("knowledge/stripe/pack.json", kp_text)
+
+        sec_text = (root / "SECURITY.md").read_text(encoding="utf-8")
+        self.assertIn("| 0.2.x | Yes |", sec_text)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            target = base / "sub" / "file.txt"
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text("hello", encoding="utf-8")
+
+            # _reject_symlink_chain must reject junctions on target or parent
+            with patch.object(Path, "is_junction", return_value=True, create=True):
+                with self.assertRaises(StripeError):
+                    _reject_symlink_chain(target)
+
+            # _safe_join must reject junctions inside pack traversal
+            with patch.object(Path, "is_junction", return_value=True, create=True):
+                self.assertIsNone(_safe_join(base, ["sub", "file.txt"]))
 
 
 if __name__ == "__main__":
