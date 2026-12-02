@@ -1055,9 +1055,10 @@ class Stage4RegressionTests(unittest.TestCase):
                 validate_stripe_account(bad)
             with self.assertRaises(StripeError, msg=f"StripeClient failed to reject {bad!r}"):
                 StripeClient("sk_test_fake1234567890", stripe_account=bad)
-            with patch.dict(os.environ, {"STRIPE_ACCOUNT": bad}, clear=False):
-                with self.assertRaises(StripeError, msg=f"resolve_credentials failed to reject {bad!r}"):
-                    resolve_credentials()
+            if "\x00" not in bad:
+                with patch.dict(os.environ, {"STRIPE_ACCOUNT": bad}, clear=False):
+                    with self.assertRaises(StripeError, msg=f"resolve_credentials failed to reject {bad!r}"):
+                        resolve_credentials()
 
         # CLI doctor --live --json returns clean JSON StripeError (no traceback) on CRLF STRIPE_ACCOUNT
         with patch.dict(
@@ -1360,9 +1361,10 @@ class SecurityAndContractHardeningTests(unittest.TestCase):
             with self.assertRaises(StripeError, msg=f"StripeClient failed to reject {bad!r}"):
                 StripeClient("sk_test_fake1234567890", api_version=bad)
 
-            with patch.dict(os.environ, {"STRIPE_API_VERSION": bad}, clear=False):
-                with self.assertRaises(StripeError, msg=f"resolve_credentials failed to reject {bad!r}"):
-                    resolve_credentials()
+            if "\x00" not in bad:
+                with patch.dict(os.environ, {"STRIPE_API_VERSION": bad}, clear=False):
+                    with self.assertRaises(StripeError, msg=f"resolve_credentials failed to reject {bad!r}"):
+                        resolve_credentials()
 
         # CLI doctor --api-version with non-ASCII U+2028 returns clean JSON StripeError (no UnicodeEncodeError)
         buf = io.StringIO()
