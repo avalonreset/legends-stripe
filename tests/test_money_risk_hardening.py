@@ -729,8 +729,8 @@ class TelemetryMoneyTests(unittest.TestCase):
         # MED-2: abs(amount) on every adjustment reported a won dispute (-5000 then +5000) as $100 lost.
         txns = [
             {"id": "txn_c", "type": "charge", "amount": 5000, "fee": 175, "net": 4825},
-            {"id": "txn_d1", "type": "adjustment", "amount": -5000, "fee": 1500, "net": -6500},
-            {"id": "txn_d2", "type": "adjustment", "amount": 5000, "fee": -1500, "net": 6500},
+            {"id": "txn_d1", "type": "adjustment", "amount": -5000, "fee": 1500, "net": -6500, "source": "du_1"},
+            {"id": "txn_d2", "type": "adjustment", "amount": 5000, "fee": -1500, "net": 6500, "source": "du_1"},
         ]
         rd = build_treasury_telemetry(_telemetry_client(txns, available=4825))["revenue_and_drag"]
         self.assertEqual(rd["disputes_cents"], 0)
@@ -740,6 +740,37 @@ class TelemetryMoneyTests(unittest.TestCase):
         credit = [{"id": "txn_a", "type": "adjustment", "amount": 700, "fee": 0, "net": 700}]
         rd = build_treasury_telemetry(_telemetry_client(credit, available=700))["revenue_and_drag"]
         self.assertEqual(rd["disputes_cents"], 0)
+
+    def test_unrelated_credit_does_not_net_against_dispute_loss(self) -> None:
+        # Codex review (PR #1): an unrelated positive adjustment was subtracted from a real dispute loss.
+        txns = [
+            {"id": "txn_c", "type": "charge", "amount": 10000, "fee": 320, "net": 9680},
+            {"id": "txn_d", "type": "adjustment", "amount": -5000, "fee": 1500, "net": -6500, "source": "du_9"},
+            {"id": "txn_a", "type": "adjustment", "amount": 700, "fee": 0, "net": 700, "source": "ia_credit"},
+            {"id": "txn_b", "type": "adjustment", "amount": 300, "fee": 0, "net": 300},
+        ]
+        rd = build_treasury_telemetry(_telemetry_client(txns, available=9680 - 6500 + 1000))["revenue_and_drag"]
+        self.assertEqual(rd["disputes_cents"], 5000)
+        self.assertEqual(rd["other_fees_cents"], 1500)
+        self.assertTrue(rd["reconciled"], rd["reconciliation_variance_cents"])
+
+    def test_stripe_reporting_category_drives_dispute_classification(self) -> None:
+        txns = [
+            {"id": "txn_d", "type": "adjustment", "amount": -4000, "fee": 1500, "net": -5500,
+             "reporting_category": "dispute", "source": "du_2"},
+            {"id": "txn_o", "type": "adjustment", "amount": -250, "fee": 0, "net": -250,
+             "reporting_category": "other_adjustment"},
+            {"id": "txn_o2", "type": "adjustment", "amount": 900, "fee": 0, "net": 900,
+             "reporting_category": "other_adjustment"},
+            {"id": "txn_r", "type": "adjustment", "amount": 4000, "fee": -1500, "net": 5500,
+             "reporting_category": "dispute_reversal", "source": "du_2"},
+        ]
+        rd = build_treasury_telemetry(_telemetry_client(txns, available=650))["revenue_and_drag"]
+        self.assertEqual(rd["disputes_cents"], 0)
+        self.assertEqual(rd["other_fees_cents"], 0)
+        lost_only = [t for t in txns if t["id"] != "txn_r"]
+        rd = build_treasury_telemetry(_telemetry_client(lost_only, available=-4850))["revenue_and_drag"]
+        self.assertEqual(rd["disputes_cents"], 4000)
 
 
 # ---------------------------------------------------------------------------

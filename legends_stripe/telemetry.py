@@ -96,6 +96,15 @@ def build_treasury_telemetry(
     payouts_cents = 0
     net_all_non_payout_cents = 0
 
+    # Dispute sources (du_/dp_ ids) seen on identified dispute withdrawals; only credits tied to one of
+    # these (or tagged dispute_reversal by Stripe) may offset dispute losses. Unrelated adjustment
+    # credits must never net against a real dispute.
+    dispute_sources = {
+        str(t.get("source"))
+        for t in txns
+        if t.get("source") and _is_dispute_loss(t)
+    }
+
     for txn in txns:
         t_type = txn.get("type") or ""
         amount = int(txn.get("amount", 0))
@@ -119,8 +128,10 @@ def build_treasury_telemetry(
             refunds_gross_cents += abs(amount)
             if fee:
                 other_fees_cents += fee
-        elif t_type in ("adjustment", "dispute"):
-            # Signed: a dispute withdrawal is negative, a won-dispute reversal is positive and must offset it.
+        elif t_type in ("adjustment", "dispute") and (
+            _is_dispute_loss(txn) or _is_dispute_reversal(txn, dispute_sources)
+        ):
+            # Signed: a dispute withdrawal is negative, a won-dispute reversal is positive and offsets it.
             disputes_cents -= amount
             if fee:
                 other_fees_cents += fee
@@ -325,3 +336,32 @@ def render_telemetry_markdown(report: dict[str, Any]) -> str:
                 f"{idx}. {who}{email_part}: **+{gross_s}** ({ev['date']}) | Fee: {fee_s} | Net: +{net_s} | {clean_desc}"
             )
     return "\n".join(lines) + "\n"
+
+
+_DISPUTE_SOURCE_PREFIXES = ("du_", "dp_")
+
+
+def _is_dispute_loss(txn: dict[str, Any]) -> bool:
+    """A dispute withdrawal: Stripe-tagged, a dispute-typed debit, or a legacy untagged adjustment debit."""
+    category = (txn.get("reporting_category") or "").lower()
+    if category == "dispute":
+        return True
+    if category:
+        return False
+    if int(txn.get("amount", 0)) >= 0:
+        return False
+    t_type = txn.get("type") or ""
+    source = str(txn.get("source") or "")
+    # Untagged debits: dispute-typed, sourced from a dispute, or (conservatively) a bare adjustment debit.
+    return t_type == "dispute" or source.startswith(_DISPUTE_SOURCE_PREFIXES) or t_type == "adjustment"
+
+
+def _is_dispute_reversal(txn: dict[str, Any], dispute_sources: set[str]) -> bool:
+    """A credit that reverses an identified dispute; unrelated adjustment credits never qualify."""
+    if int(txn.get("amount", 0)) <= 0:
+        return False
+    category = (txn.get("reporting_category") or "").lower()
+    if category == "dispute_reversal":
+        return True
+    source = txn.get("source")
+    return bool(source) and str(source) in dispute_sources
