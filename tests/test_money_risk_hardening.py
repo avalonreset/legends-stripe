@@ -2,13 +2,13 @@
 
 No Stripe keys are read, no network is touched, and the stripe CLI is never invoked.
 Every transport call goes through an in-memory fake opener or a FakeStripeClient.
-Tests marked expectedFailure pin real defects documented for the owner; they flip to
-"unexpected success" once the product fix lands.
+Regression tests for the BL-039 fixes are tagged in comments (MED-1, MED-2, LOW-1..LOW-4, INFO-1).
 """
 from __future__ import annotations
 
 import contextlib
 import hashlib
+import hmac
 import io
 import json
 import os
@@ -178,12 +178,30 @@ class WebhookSignatureVerifyTests(unittest.TestCase):
         self.assertEqual(future["reason"], "timestamp_outside_tolerance")
         edge = verify_stripe_webhook_signature(SNAPSHOT_EVENT, header, WH_SECRET, now_timestamp=NOW + 300)
         self.assertTrue(edge["valid"])
-        # Pinned current behaviour: tolerance <= 0 disables replay protection entirely (see receipt LOW-3).
-        for tol in (0, -5):
-            res = verify_stripe_webhook_signature(
-                SNAPSHOT_EVENT, header, WH_SECRET, now_timestamp=NOW + 10**7, tolerance_seconds=tol
-            )
-            self.assertTrue(res["valid"], tol)
+        self.assertEqual(edge["replay_protection"], "enforced")
+        # LOW-3: tolerance 0 is an explicit, *reported* opt-out; negative / non-int tolerances fail closed.
+        off = verify_stripe_webhook_signature(
+            SNAPSHOT_EVENT, header, WH_SECRET, now_timestamp=NOW + 10**7, tolerance_seconds=0
+        )
+        self.assertTrue(off["valid"])
+        self.assertEqual(off["replay_protection"], "disabled")
+        for tol in (-5, -1, True, 1.5, "300"):
+            with self.subTest(tol=tol):
+                res = verify_stripe_webhook_signature(
+                    SNAPSHOT_EVENT, header, WH_SECRET, now_timestamp=NOW, tolerance_seconds=tol  # type: ignore[arg-type]
+                )
+                self.assertEqual((res["valid"], res["reason"]), (False, "invalid_tolerance"))
+
+    def test_hmac_covers_exact_raw_bytes_not_a_lossy_decode(self) -> None:
+        # A lossy utf-8 decode mapped b"\xff" and b"\xfe" to the same U+FFFD, so one signature verified both.
+        signed = b'{"id": "evt_1", "object": "event", "note": "\xff"}'
+        forged = b'{"id": "evt_1", "object": "event", "note": "\xfe"}'
+        header = sign_stripe_webhook_payload(signed, WH_SECRET, timestamp=NOW)["stripe_signature"]
+        self.assertTrue(verify_stripe_webhook_signature(signed, header, WH_SECRET, now_timestamp=NOW)["valid"])
+        res = verify_stripe_webhook_signature(forged, header, WH_SECRET, now_timestamp=NOW)
+        self.assertEqual((res["valid"], res["reason"]), (False, "signature_mismatch"))
+        expected = hmac.new(WH_SECRET.encode(), f"{NOW}.".encode() + signed, hashlib.sha256).hexdigest()
+        self.assertIn(f"v1={expected}", header, "must match Stripe's documented t.payload HMAC over raw bytes")
 
     def test_signature_checked_before_replay_window(self) -> None:
         # A forged, stale header must report signature_mismatch, not leak that only the clock was wrong.
@@ -259,6 +277,16 @@ class TransportTests(unittest.TestCase):
                 client.request("GET", "/v1/charges")
         self.assertIn("Network error", str(ctx.exception))
         self.assertNotIn(LIVE_KEY, str(ctx.exception))
+
+    def test_non_json_or_non_object_success_body_raises_stripe_error(self) -> None:
+        # INFO-1: a 200 with an HTML/proxy body used to escape as a raw JSONDecodeError traceback.
+        client = StripeClient(TEST_KEY)
+        for body in (b"<html>captive portal</html>", b"[1, 2, 3]", b'"str"'):
+            with self.subTest(body=body), patch("legends_stripe.api.build_safe_opener",
+                                                return_value=_FakeOpener(_FakeResponse(body))):
+                with self.assertRaises(StripeError) as ctx:
+                    client.request("GET", "/v1/balance")
+                self.assertIn("/v1/balance", str(ctx.exception))
 
     def test_oversized_response_is_rejected(self) -> None:
         client = StripeClient(TEST_KEY)
@@ -503,17 +531,76 @@ class CatalogSyncApplyTests(unittest.TestCase):
             sync_catalog_spec(client, {"schema": "v0", "products": []})
         self.assertEqual(client.calls, [])
 
-    @unittest.expectedFailure
-    def test_diff_detects_amount_drift_on_existing_lookup_key(self) -> None:
-        # OWNER STEP MED-1: catalog.py diff_catalog_spec matches by lookup_key only, so a spec
-        # repricing pro_usd_2900_month from $19 to $29 reports in_sync=True and sync is a silent no-op.
-        client = self._client(
-            remote_products=[{"id": "prod_EXIST", "name": "Pro", "metadata": {"slug": "pro"}}],
-            remote_prices=[{"id": "price_OLD", "product": "prod_EXIST", "lookup_key": "pro_usd_2900_month",
-                            "currency": "usd", "unit_amount": 1900, "recurring": {"interval": "month", "interval_count": 1}}],
-        )
-        diff = diff_catalog_spec(client, _CATALOG_SPEC)
-        self.assertFalse(diff["in_sync"])
+    def test_diff_detects_amount_drift_on_existing_lookup_key_and_sync_reprices(self) -> None:
+        # MED-1: lookup_key-only matching used to report in_sync=True after a $19 -> $29 spec reprice.
+        existing = [{"id": "prod_EXIST", "name": "Pro", "metadata": {"slug": "pro"}}]
+        old_price = {"id": "price_OLD", "product": "prod_EXIST", "lookup_key": "pro_usd_2900_month",
+                     "currency": "usd", "unit_amount": 1900, "recurring": {"interval": "month", "interval_count": 1}}
+        drift_cases = {
+            "amount": {},
+            "currency": {"unit_amount": 2900, "currency": "cad"},
+            "interval": {"unit_amount": 2900, "recurring": {"interval": "year", "interval_count": 1}},
+            "interval_count": {"unit_amount": 2900, "recurring": {"interval": "month", "interval_count": 3}},
+        }
+        for label, override in drift_cases.items():
+            with self.subTest(drift=label):
+                client = self._client(remote_products=existing, remote_prices=[{**old_price, **override}])
+                diff = diff_catalog_spec(client, _CATALOG_SPEC)
+                self.assertFalse(diff["in_sync"])
+                self.assertEqual(diff["summary"]["drifted_prices"], 1)
+                self.assertEqual(diff["missing_prices"][0]["drift_from_price_id"], "price_OLD")
+                out = sync_catalog_spec(client, _CATALOG_SPEC, apply=True, confirm_plan=diff["plan_sha256"])
+                (_, path, params, _), = client.posts()
+                self.assertEqual(path, "/v1/prices")
+                self.assertEqual((params["product"], params["unit_amount"]), ("prod_EXIST", 2900))
+                self.assertTrue(params["transfer_lookup_key"])
+                self.assertEqual(out["created_prices_count"], 1)
+
+    def test_matching_lookup_price_and_tiered_prices_are_not_flagged_as_drift(self) -> None:
+        existing = [{"id": "prod_EXIST", "name": "Pro", "metadata": {"slug": "pro"}}]
+        same = {"id": "price_SAME", "product": "prod_EXIST", "lookup_key": "pro_usd_2900_month", "currency": "USD",
+                "unit_amount": 2900, "recurring": {"interval": "month", "interval_count": 1}}
+        tiered = {**same, "id": "price_TIER", "unit_amount": None, "billing_scheme": "tiered"}
+        for remote in (same, tiered):
+            with self.subTest(remote=remote["id"]):
+                diff = diff_catalog_spec(self._client(remote_products=existing, remote_prices=[remote]), _CATALOG_SPEC)
+                self.assertTrue(diff["in_sync"], diff["missing_prices"])
+
+    def test_malformed_created_ids_halt_before_readback(self) -> None:
+        # LOW-4: API-returned ids are validated before being interpolated into readback paths.
+        client = self._client()
+        client.responses[("POST", "/v1/products")] = {"id": "prod_x/../../v1/charges"}
+        digest = sync_catalog_spec(client, _CATALOG_SPEC)["plan_sha256"]
+        with self.assertRaises(StripeError):
+            sync_catalog_spec(client, _CATALOG_SPEC, apply=True, confirm_plan=digest)
+        self.assertEqual([c[0] for c in client.calls if c[0] in ("GET", "POST")], ["POST"])
+        up = FakeStripeClient(responses={("POST", "/v1/products"): {"id": "price_WRONGTYPE"}})
+        digest = upsert_product(up, name="Pro Plan")["plan_sha256"]
+        with self.assertRaises(StripeError):
+            upsert_product(up, name="Pro Plan", apply=True, confirm_plan=digest)
+        self.assertNotIn("GET", [c[0] for c in up.calls])
+
+    def test_checkout_canary_expires_session_even_when_readback_fails(self) -> None:
+        # LOW-2: a failed readback GET used to leave a payable canary Checkout Session open.
+        for expire_resp, cleanup in (({"status": "expired"}, "session expired"),
+                                     (StripeError("boom", status=500), "cleanup FAILED")):
+            with self.subTest(cleanup=cleanup):
+                client = FakeStripeClient(responses={
+                    ("POST", "/v1/checkout/sessions"): {"id": "cs_test_ABC"},
+                    ("GET", "/v1/checkout/sessions/cs_test_ABC"): StripeError("readback 503", status=503),
+                    ("POST", "/v1/checkout/sessions/cs_test_ABC/expire"): expire_resp,
+                })
+                digest = run_checkout_canary(client)["plan_sha256"]
+                with self.assertRaises(StripeError) as ctx:
+                    run_checkout_canary(client, apply=True, confirm_plan=digest)
+                self.assertIn(cleanup, str(ctx.exception))
+                self.assertEqual(ctx.exception.status, 503)
+                self.assertIn("/v1/checkout/sessions/cs_test_ABC/expire", [p[1] for p in client.posts()])
+        bad = FakeStripeClient(responses={("POST", "/v1/checkout/sessions"): {"id": "cs_../../v1/refunds"}})
+        digest = run_checkout_canary(bad)["plan_sha256"]
+        with self.assertRaises(StripeError):
+            run_checkout_canary(bad, apply=True, confirm_plan=digest)
+        self.assertEqual(len(bad.posts()), 1, "no follow-up call may use an unvalidated session id")
 
 
 # ---------------------------------------------------------------------------
@@ -584,10 +671,9 @@ class InvoiceMoneyGuardTests(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(StripeError):
                 void_b2b_invoice(FakeStripeClient(), invoice_id=bad)
 
-    @unittest.expectedFailure
     def test_readback_zero_amount_due_is_reported_as_zero(self) -> None:
-        # OWNER STEP LOW-1: invoices.py reports `int(readback.amount_due or amount_cents)`, so an invoice
-        # fully covered by customer credit balance (amount_due=0) is reported as still owing the full amount.
+        # LOW-1: `readback.amount_due or amount_cents` reported a credit-covered invoice (amount_due=0)
+        # as still owing the full amount.
         client = FakeStripeClient(responses={
             ("POST", "/v1/invoices"): {"id": "in_NEW1"},
             ("GET", "/v1/invoices/in_NEW1"): {"id": "in_NEW1", "status": "paid", "amount_due": 0},
@@ -596,6 +682,10 @@ class InvoiceMoneyGuardTests(unittest.TestCase):
         digest = create_b2b_invoice(client, **kw)["plan_sha256"]
         out = create_b2b_invoice(client, apply=True, confirm_plan=digest, **kw)
         self.assertEqual(out["invoice"]["amount_due_cents"], 0)
+        self.assertEqual(out["invoice"]["amount_formatted"], "$0.00 USD")
+        client.responses[("GET", "/v1/invoices/in_NEW1")] = {"id": "in_NEW1", "status": "open"}
+        out = create_b2b_invoice(client, apply=True, confirm_plan=digest, **kw)
+        self.assertEqual(out["invoice"]["amount_due_cents"], 5000, "absent amount_due falls back to the requested amount")
 
 
 # ---------------------------------------------------------------------------
@@ -635,17 +725,21 @@ class TelemetryMoneyTests(unittest.TestCase):
         self.assertFalse(off["reconciled"])
         self.assertEqual(off["reconciliation_variance_cents"], 1)
 
-    @unittest.expectedFailure
     def test_won_dispute_reversal_offsets_dispute_loss(self) -> None:
-        # OWNER STEP MED-2: telemetry.py adds abs(amount) for every adjustment, so a won dispute
-        # (-5000 withdrawal then +5000 reversal) is reported as $100 of disputes instead of <= $50.
+        # MED-2: abs(amount) on every adjustment reported a won dispute (-5000 then +5000) as $100 lost.
         txns = [
             {"id": "txn_c", "type": "charge", "amount": 5000, "fee": 175, "net": 4825},
             {"id": "txn_d1", "type": "adjustment", "amount": -5000, "fee": 1500, "net": -6500},
             {"id": "txn_d2", "type": "adjustment", "amount": 5000, "fee": -1500, "net": 6500},
         ]
         rd = build_treasury_telemetry(_telemetry_client(txns, available=4825))["revenue_and_drag"]
-        self.assertLessEqual(rd["disputes_cents"], 5000)
+        self.assertEqual(rd["disputes_cents"], 0)
+        self.assertEqual(rd["other_fees_cents"], 0)
+        self.assertTrue(rd["reconciled"])
+        # A lone positive adjustment (credit, not a dispute) never drives disputes negative.
+        credit = [{"id": "txn_a", "type": "adjustment", "amount": 700, "fee": 0, "net": 700}]
+        rd = build_treasury_telemetry(_telemetry_client(credit, available=700))["revenue_and_drag"]
+        self.assertEqual(rd["disputes_cents"], 0)
 
 
 # ---------------------------------------------------------------------------
@@ -705,6 +799,14 @@ class DoctorAndCliTests(unittest.TestCase):
                 rc, raw = _run_cli(["verify-webhook", "--payload", SNAPSHOT_EVENT, "--signature", sig, "--now", str(NOW)])
                 self.assertEqual(rc, 1)
                 self.assertIn("Missing webhook signing secret", raw)
+                # LOW-3: the CLI can no longer disable replay protection with --tolerance 0 / negative.
+                for tol in ("0", "-1", "abc"):
+                    with self.subTest(tol=tol), patch("sys.stderr", io.StringIO()) as err:
+                        with self.assertRaises(SystemExit) as ctx:
+                            _run_cli(["verify-webhook", "--payload", SNAPSHOT_EVENT, "--signature", sig,
+                                      "--secret-file", str(secret_file), "--tolerance", tol])
+                        self.assertEqual(ctx.exception.code, 2)
+                        self.assertIn("--tolerance", err.getvalue())
 
 
 if __name__ == "__main__":

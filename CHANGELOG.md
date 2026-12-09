@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- Fixed catalog price drift: `diff_catalog_spec` now compares currency, `unit_amount`, interval and `interval_count` on lookup_key matches, so a repriced spec is planned as a new Price (`drift_from_price_id`, `summary.drifted_prices`) and `sync` transfers the lookup_key instead of reporting `in_sync`. Tiered prices without `unit_amount` are never flagged.
+- Fixed treasury dispute totals: `adjustment`/`dispute` balance transactions are summed signed (clamped at 0), so a won-dispute reversal offsets the withdrawal instead of being counted as a second loss.
+- Fixed `invoice-create` reporting a credit-covered invoice (`amount_due = 0`) as owing the full amount.
+- `checkout-canary` now validates the returned `cs_` id and still expires the session when the readback fails (the error reports whether cleanup succeeded).
+- Catalog sync and `product-upsert` validate API-returned `prod_`/`price_` ids before building readback paths.
+- Webhook verification now HMACs the exact raw payload bytes (no lossy UTF-8 decode), rejects negative or non-integer tolerances (`invalid_tolerance`), and reports `replay_protection: enforced|disabled`; `verify-webhook --tolerance` must be >= 1.
+- `StripeClient.request` raises `StripeError` for non-JSON or non-object success bodies instead of leaking a raw `JSONDecodeError`.
+- Added `tests/test_money_risk_hardening.py`: hermetic coverage for webhook verify, transport/idempotency, key guards, the live mutation gate on every mutator, webhook upsert, catalog sync, B2B invoices, treasury telemetry, env-audit, and offline `doctor` (branch coverage 66% -> 77%).
+
 ## 0.2.0 (2026-12-02)
 
 - Pinned tested default `Stripe-Version` header to `2026-11-18.endive` (`DEFAULT_STRIPE_API_VERSION`) in `legends_stripe/api.py`, preserving `STRIPE_API_VERSION` and `--api-version` overrides plus `STRIPE_API_VERSION=account` opt-out for account Workbench defaults, and surfaced effective `api_version` + source (`default_pin`, `env`, `cli`, `account`) in `doctor` and `doctor --live`.

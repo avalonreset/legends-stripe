@@ -120,13 +120,15 @@ def build_treasury_telemetry(
             if fee:
                 other_fees_cents += fee
         elif t_type in ("adjustment", "dispute"):
-            disputes_cents += abs(amount)
+            # Signed: a dispute withdrawal is negative, a won-dispute reversal is positive and must offset it.
+            disputes_cents -= amount
             if fee:
                 other_fees_cents += fee
         else:
             if fee:
                 other_fees_cents += fee
 
+    disputes_cents = max(disputes_cents, 0)
     total_fees_cents = card_processing_fees_cents + billing_usage_fees_cents + other_fees_cents
     effective_fee_rate_pct = (
         round((total_fees_cents / gross_revenue_cents) * 100.0, 2) if gross_revenue_cents > 0 else 0.0

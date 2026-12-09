@@ -695,7 +695,15 @@ class StripeClient:
                 if len(raw_bytes) > MAX_RESPONSE_BYTES:
                     raise StripeError(f"Stripe API response exceeded {MAX_RESPONSE_BYTES} bytes")
                 raw = raw_bytes.decode("utf-8", errors="replace")
-                data = json.loads(raw) if raw else {}
+                try:
+                    data = json.loads(raw) if raw else {}
+                except json.JSONDecodeError as exc:
+                    raise StripeError(
+                        f"Stripe returned a non-JSON response on {method_u} {rel}",
+                        status=getattr(resp, "status", None),
+                    ) from exc
+                if not isinstance(data, dict):
+                    raise StripeError(f"Stripe returned an unexpected JSON shape on {method_u} {rel}")
                 return data
         except urllib.error.HTTPError as exc:
             raw_err = exc.read(65536).decode("utf-8", errors="replace") if exc.fp else ""

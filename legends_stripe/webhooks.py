@@ -51,9 +51,8 @@ def sign_stripe_webhook_payload(
 ) -> dict[str, Any]:
     """Generate a valid Stripe-Signature header (t=<timestamp>,v1=<hmac_sha256>) for offline webhook testing."""
     raw_bytes = payload.encode("utf-8") if isinstance(payload, str) else payload
-    raw_text = raw_bytes.decode("utf-8")
     ts = int(timestamp if timestamp is not None else time.time())
-    signed_payload = f"{ts}.{raw_text}".encode("utf-8")
+    signed_payload = f"{ts}.".encode("ascii") + raw_bytes
     sig = hmac.new(secret.encode("utf-8"), signed_payload, hashlib.sha256).hexdigest()
     header = f"t={ts},v1={sig}"
     return {
@@ -235,12 +234,14 @@ def verify_stripe_webhook_signature(
 ) -> dict[str, Any]:
     """Verify a Stripe-Signature header against raw payload bytes using constant-time HMAC-SHA256."""
     raw_bytes = payload.encode("utf-8") if isinstance(payload, str) else payload
-    raw_text = raw_bytes.decode("utf-8", errors="replace")
 
     if not signature_header or not signature_header.strip():
         return {"ok": False, "valid": False, "reason": "missing_signature_header"}
     if not secret or not secret.strip():
         return {"ok": False, "valid": False, "reason": "missing_webhook_secret"}
+    if isinstance(tolerance_seconds, bool) or not isinstance(tolerance_seconds, int) or tolerance_seconds < 0:
+        # Fail closed: a negative or non-integer tolerance must never silently disable replay protection.
+        return {"ok": False, "valid": False, "reason": "invalid_tolerance"}
 
     timestamp: int | None = None
     v1_signatures: list[str] = []
@@ -261,7 +262,8 @@ def verify_stripe_webhook_signature(
     if not v1_signatures:
         return {"ok": False, "valid": False, "reason": "missing_v1_signature_in_header"}
 
-    signed_payload = f"{timestamp}.{raw_text}".encode("utf-8")
+    # HMAC over the exact raw bytes Stripe signed (never a lossy decode/re-encode of them).
+    signed_payload = f"{timestamp}.".encode("ascii") + raw_bytes
     expected_sig = hmac.new(secret.strip().encode("utf-8"), signed_payload, hashlib.sha256).hexdigest()
 
     matched = any(hmac.compare_digest(expected_sig, candidate) for candidate in v1_signatures)
@@ -316,6 +318,7 @@ def verify_stripe_webhook_signature(
         "timestamp": timestamp,
         "age_seconds": age_seconds,
         "tolerance_seconds": tolerance_seconds,
+        "replay_protection": "enforced" if tolerance_seconds > 0 else "disabled",
         "payload_sha256": hashlib.sha256(raw_bytes).hexdigest(),
         "event_style": style,
     }

@@ -50,6 +50,17 @@ from .webhooks import (
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def _positive_int(value: str) -> int:
+    """argparse type: a strictly positive integer (replay protection can never be disabled from the CLI)."""
+    try:
+        parsed = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"expected a positive integer, got {value!r}") from exc
+    if parsed < 1:
+        raise argparse.ArgumentTypeError(f"must be >= 1 (got {parsed}); replay protection cannot be disabled")
+    return parsed
+
+
 def _write_output_file(path_str: str, content: str, *, overwrite: bool = False) -> str:
     return safe_write_text_file(path_str, content, overwrite=overwrite)
 
@@ -438,7 +449,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_wver.add_argument("--secret", help="Path to webhook signing secret via @file (defaults to STRIPE_WEBHOOK_SECRET).")
     p_wver.add_argument("--secret-file", help="Path to file containing the webhook signing secret.")
     p_wver.add_argument("--secret-stdin", action="store_true", help="Read webhook signing secret from standard input.")
-    p_wver.add_argument("--tolerance", type=int, default=300, help="Timestamp replay tolerance in seconds (default: 300).")
+    p_wver.add_argument(
+        "--tolerance",
+        type=_positive_int,
+        default=300,
+        help="Timestamp replay tolerance in seconds, must be >= 1 (default: 300).",
+    )
     p_wver.add_argument("--now", type=int, help="Optional current Unix timestamp override for deterministic tests.")
     p_wver.add_argument(
         "--event-style",

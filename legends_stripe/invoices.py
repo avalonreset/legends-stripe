@@ -536,6 +536,9 @@ def create_b2b_invoice(
     )
     readback = client.request("GET", f"/v1/invoices/{draft_id}")
 
+    # amount_due can legitimately be 0 (customer credit balance applied); only fall back when absent.
+    readback_due = readback.get("amount_due")
+    amount_due_cents = amount_cents if readback_due is None else int(readback_due)
     return {
         "ok": True,
         "preview": False,
@@ -548,8 +551,8 @@ def create_b2b_invoice(
             "number": readback.get("number"),
             "status": readback.get("status"),
             "collection_method": readback.get("collection_method"),
-            "amount_due_cents": int(readback.get("amount_due") or amount_cents),
-            "amount_formatted": format_usd(int(readback.get("amount_due") or amount_cents), clean_cur),
+            "amount_due_cents": amount_due_cents,
+            "amount_formatted": format_usd(amount_due_cents, clean_cur),
             "currency": clean_cur,
             "due_date": ts_to_iso(readback.get("due_date")),
             "hosted_invoice_url": readback.get("hosted_invoice_url"),
