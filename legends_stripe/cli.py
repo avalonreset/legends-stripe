@@ -15,6 +15,7 @@ from .api import (
     StripeError,
     detect_stripe_cli,
     resolve_credentials,
+    safe_read_bytes_file,
     safe_read_text_file,
     safe_write_text_file,
 )
@@ -50,13 +51,25 @@ from .webhooks import (
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def _positive_int(value: str) -> int:
+    """argparse type: a strictly positive integer (replay protection can never be disabled from the CLI)."""
+    try:
+        parsed = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"expected a positive integer, got {value!r}") from exc
+    if parsed < 1:
+        raise argparse.ArgumentTypeError(f"must be >= 1 (got {parsed}); replay protection cannot be disabled")
+    return parsed
+
+
 def _write_output_file(path_str: str, content: str, *, overwrite: bool = False) -> str:
     return safe_write_text_file(path_str, content, overwrite=overwrite)
 
 
-def _load_payload_arg(value: str) -> str:
+def _load_payload_arg(value: str) -> str | bytes:
     if value.startswith("@"):
-        _, content = safe_read_text_file(value[1:], label="payload file")
+        # Raw bytes: the signature covers the exact body Stripe sent (CRLF / non-UTF-8 bytes preserved).
+        _, content = safe_read_bytes_file(value[1:], label="payload file")
         return content
     return value
 
@@ -438,7 +451,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_wver.add_argument("--secret", help="Path to webhook signing secret via @file (defaults to STRIPE_WEBHOOK_SECRET).")
     p_wver.add_argument("--secret-file", help="Path to file containing the webhook signing secret.")
     p_wver.add_argument("--secret-stdin", action="store_true", help="Read webhook signing secret from standard input.")
-    p_wver.add_argument("--tolerance", type=int, default=300, help="Timestamp replay tolerance in seconds (default: 300).")
+    p_wver.add_argument(
+        "--tolerance",
+        type=_positive_int,
+        default=300,
+        help="Timestamp replay tolerance in seconds, must be >= 1 (default: 300).",
+    )
     p_wver.add_argument("--now", type=int, help="Optional current Unix timestamp override for deterministic tests.")
     p_wver.add_argument(
         "--event-style",

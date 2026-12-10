@@ -305,6 +305,21 @@ def generate_ladder_spec(
     }
 
 
+def _price_shape_matches(remote: dict[str, Any], spec_price: dict[str, Any]) -> bool:
+    """True when a remote Price has the spec's currency, unit_amount, interval and interval_count."""
+    rec = remote.get("recurring") or {}
+    r_interval = rec.get("interval")
+    r_icount = int(rec.get("interval_count") or 1) if r_interval else 1
+    s_interval = spec_price.get("interval")
+    s_icount = int(spec_price.get("interval_count") or 1) if s_interval else 1
+    return (
+        (remote.get("currency") or "").lower() == (spec_price.get("currency") or "usd").lower()
+        and int(remote.get("unit_amount") or 0) == int(spec_price.get("unit_amount") or 0)
+        and r_interval == s_interval
+        and r_icount == s_icount
+    )
+
+
 def diff_catalog_spec(client: StripeClient, spec: dict[str, Any], *, max_items: int = 500) -> dict[str, Any]:
     """Compare a stripe-catalog-spec/v1 against the active catalog in the target Stripe account."""
     if spec.get("schema") != "stripe-catalog-spec/v1":
@@ -353,18 +368,20 @@ def diff_catalog_spec(client: StripeClient, spec: dict[str, Any], *, max_items: 
         for spr in sp.get("prices", []):
             lkey = spr.get("lookup_key")
             rpr = price_by_lookup.get(lkey) if lkey else None
-            if not rpr and rp:
+            drift_from: str | None = None
+            rpr_pref = rpr.get("product") if rpr else None
+            rpr_prod = rpr_pref.get("id") if isinstance(rpr_pref, dict) else str(rpr_pref or "")
+            owner_mismatch = rp is None or rpr_prod != rp["id"]
+            if rpr and rpr.get("unit_amount") is not None and (owner_mismatch or not _price_shape_matches(rpr, spr)):
+                # Stripe Prices are immutable: a lookup_key whose live price no longer matches the spec
+                # (amount, currency, interval, or parent product) must be re-created and the lookup_key
+                # transferred. Tiered prices (unit_amount None) are never clobbered.
+                drift_from = rpr["id"]
+                rpr = None
+            if not rpr and rp and not drift_from:
                 # Fallback match by (currency, unit_amount, interval, interval_count) on matched product
                 for candidate in prices_by_prod.get(rp["id"], []):
-                    rec = candidate.get("recurring") or {}
-                    c_interval = rec.get("interval")
-                    c_icount = int(rec.get("interval_count", 1)) if c_interval else 1
-                    if (
-                        (candidate.get("currency") or "").lower() == (spr.get("currency") or "usd").lower()
-                        and int(candidate.get("unit_amount") or 0) == int(spr.get("unit_amount") or 0)
-                        and c_interval == spr.get("interval")
-                        and c_icount == int(spr.get("interval_count") or 1)
-                    ):
+                    if _price_shape_matches(candidate, spr):
                         rpr = candidate
                         break
             if rpr:
@@ -385,6 +402,7 @@ def diff_catalog_spec(client: StripeClient, spec: dict[str, Any], *, max_items: 
                     "interval_count": int(spr.get("interval_count") or 1),
                     "nickname": spr.get("nickname"),
                     "metadata": spr.get("metadata") or {},
+                    **({"drift_from_price_id": drift_from} if drift_from else {}),
                 })
 
     plan_payload = {
@@ -402,6 +420,7 @@ def diff_catalog_spec(client: StripeClient, spec: dict[str, Any], *, max_items: 
             "missing_products": len(missing_products),
             "matched_prices": len(matched_prices),
             "missing_prices": len(missing_prices),
+            "drifted_prices": sum(1 for m in missing_prices if m.get("drift_from_price_id")),
         },
         "plan_id": digest,
         "plan_sha256": digest,
@@ -453,7 +472,8 @@ def sync_catalog_spec(
             params["statement_descriptor"] = mp["statement_descriptor"]
         idem = hashlib.sha256(f"legends-stripe:product:{client.mode}:{slug}:{diff['plan_sha256'][:16]}".encode()).hexdigest()[:48]
         created = client.request("POST", "/v1/products", params, idempotency_key=idem)
-        readback = client.request("GET", f"/v1/products/{created['id']}")
+        new_prod_id = validate_stripe_id(created.get("id") or "", expected_prefix="prod_", field_name="created product id")
+        readback = client.request("GET", f"/v1/products/{new_prod_id}")
         created_products[slug] = readback
 
     created_prices: list[dict[str, Any]] = []
@@ -482,7 +502,8 @@ def sync_catalog_spec(
         idem_seed = mpr.get("lookup_key") or f"{prod_id}:{mpr['currency']}:{mpr['unit_amount']}:{mpr.get('interval')}"
         idem = hashlib.sha256(f"legends-stripe:price:{client.mode}:{idem_seed}:{diff['plan_sha256'][:16]}".encode()).hexdigest()[:48]
         created_pr = client.request("POST", "/v1/prices", params, idempotency_key=idem)
-        readback_pr = client.request("GET", f"/v1/prices/{created_pr['id']}")
+        new_price_id = validate_stripe_id(created_pr.get("id") or "", expected_prefix="price_", field_name="created price id")
+        readback_pr = client.request("GET", f"/v1/prices/{new_price_id}")
         created_prices.append(readback_pr)
 
     return {
@@ -581,7 +602,8 @@ def upsert_product(
 
     path = f"/v1/products/{product_id}" if product_id else "/v1/products"
     created = client.request("POST", path, params, idempotency_key=f"legends-stripe:{action}:{digest[:32]}")
-    readback = client.request("GET", f"/v1/products/{created['id']}")
+    created_id = validate_stripe_id(created.get("id") or "", expected_prefix="prod_", field_name="product id")
+    readback = client.request("GET", f"/v1/products/{created_id}")
     return {
         "ok": True,
         "preview": False,
@@ -670,8 +692,18 @@ def run_checkout_canary(
     session_id = created.get("id")
     if not session_id:
         raise StripeError("Stripe did not return a Checkout Session ID.")
+    session_id = validate_stripe_id(session_id, expected_prefix="cs_", field_name="Checkout Session ID")
 
-    readback_open = client.request("GET", f"/v1/checkout/sessions/{session_id}")
+    try:
+        readback_open = client.request("GET", f"/v1/checkout/sessions/{session_id}")
+    except StripeError as exc:
+        # Never leave a live, payable canary session open because the readback failed.
+        try:
+            client.request("POST", f"/v1/checkout/sessions/{session_id}/expire")
+            cleanup = "session expired"
+        except StripeError:
+            cleanup = f"cleanup FAILED, expire {session_id} manually"
+        raise StripeError(f"Checkout canary readback failed ({exc}); {cleanup}.", status=exc.status, code=exc.code) from exc
     expired = client.request("POST", f"/v1/checkout/sessions/{session_id}/expire")
 
     return {
