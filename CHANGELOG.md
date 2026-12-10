@@ -3,7 +3,9 @@
 ## Unreleased
 
 - Fixed catalog price drift: `diff_catalog_spec` now compares currency, `unit_amount`, interval and `interval_count` on lookup_key matches, so a repriced spec is planned as a new Price (`drift_from_price_id`, `summary.drifted_prices`) and `sync` transfers the lookup_key instead of reporting `in_sync`. Tiered prices without `unit_amount` are never flagged.
-- Fixed treasury dispute totals: `adjustment`/`dispute` balance transactions are summed signed (clamped at 0), so a won-dispute reversal offsets the withdrawal instead of being counted as a second loss.
+- Fixed treasury dispute totals: dispute withdrawals and their reversals are summed signed (clamped at 0), so a won-dispute reversal offsets the withdrawal instead of being counted as a second loss. Only credits Stripe tags `dispute_reversal` (or that share an identified dispute's `du_`/`dp_` source) offset a loss; unrelated adjustment credits never net against disputes.
+- `diff_catalog_spec` treats a lookup_key price owned by a different or unmatched product as drift, so `sync` re-creates it on the spec's product and transfers the lookup_key.
+- `verify-webhook`/`sign-webhook --payload @file` now read the file as exact raw bytes (CRLF and non-UTF-8 bytes preserved), and a non-ASCII `v1=` token returns `signature_mismatch` instead of raising `TypeError`.
 - Fixed `invoice-create` reporting a credit-covered invoice (`amount_due = 0`) as owing the full amount.
 - `checkout-canary` now validates the returned `cs_` id and still expires the session when the readback fails (the error reports whether cleanup succeeded).
 - Catalog sync and `product-upsert` validate API-returned `prod_`/`price_` ids before building readback paths.

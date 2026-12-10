@@ -266,7 +266,13 @@ def verify_stripe_webhook_signature(
     signed_payload = f"{timestamp}.".encode("ascii") + raw_bytes
     expected_sig = hmac.new(secret.strip().encode("utf-8"), signed_payload, hashlib.sha256).hexdigest()
 
-    matched = any(hmac.compare_digest(expected_sig, candidate) for candidate in v1_signatures)
+    # Compare bytes: compare_digest raises TypeError on non-ASCII str tokens; a malformed header must
+    # be a clean signature_mismatch, not an unhandled exception.
+    expected_bytes = expected_sig.encode("ascii")
+    matched = any(
+        hmac.compare_digest(expected_bytes, candidate.encode("utf-8", errors="replace"))
+        for candidate in v1_signatures
+    )
     if not matched:
         return {"ok": False, "valid": False, "reason": "signature_mismatch", "timestamp": timestamp}
 

@@ -369,9 +369,13 @@ def diff_catalog_spec(client: StripeClient, spec: dict[str, Any], *, max_items: 
             lkey = spr.get("lookup_key")
             rpr = price_by_lookup.get(lkey) if lkey else None
             drift_from: str | None = None
-            if rpr and rpr.get("unit_amount") is not None and not _price_shape_matches(rpr, spr):
+            rpr_pref = rpr.get("product") if rpr else None
+            rpr_prod = rpr_pref.get("id") if isinstance(rpr_pref, dict) else str(rpr_pref or "")
+            owner_mismatch = rp is None or rpr_prod != rp["id"]
+            if rpr and rpr.get("unit_amount") is not None and (owner_mismatch or not _price_shape_matches(rpr, spr)):
                 # Stripe Prices are immutable: a lookup_key whose live price no longer matches the spec
-                # (amount, currency, or interval) must be re-created and the lookup_key transferred.
+                # (amount, currency, interval, or parent product) must be re-created and the lookup_key
+                # transferred. Tiered prices (unit_amount None) are never clobbered.
                 drift_from = rpr["id"]
                 rpr = None
             if not rpr and rp and not drift_from:

@@ -246,6 +246,19 @@ def safe_read_text_file(path: str | Path, *, max_bytes: int = MAX_FILE_BYTES, la
     return target, target.read_text(encoding="utf-8", errors="replace")
 
 
+def safe_read_bytes_file(path: str | Path, *, max_bytes: int = MAX_FILE_BYTES, label: str = "file") -> tuple[Path, bytes]:
+    """Read a regular file as exact raw bytes (no newline translation, no lossy UTF-8 decode)."""
+    raw_path = Path(path).expanduser()
+    _reject_symlink_chain(raw_path)
+    target = raw_path.resolve()
+    if not target.is_file() or _is_link_or_junction(target):
+        raise StripeError(f"Requested {label} does not exist or is not a regular file: {target}")
+    size = target.stat().st_size
+    if size > max_bytes:
+        raise StripeError(f"Requested {label} exceeds {max_bytes} bytes ({size} bytes): {target}")
+    return target, target.read_bytes()
+
+
 def safe_write_text_file(path_str: str | Path, content: str, *, overwrite: bool = False) -> str:
     """Write a single UTF-8 report file safely without following symlinks/junctions or silently overwriting existing files."""
     raw_path = Path(path_str).expanduser()

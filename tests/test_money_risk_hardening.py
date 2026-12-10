@@ -566,6 +566,29 @@ class CatalogSyncApplyTests(unittest.TestCase):
                 diff = diff_catalog_spec(self._client(remote_products=existing, remote_prices=[remote]), _CATALOG_SPEC)
                 self.assertTrue(diff["in_sync"], diff["missing_prices"])
 
+    def test_lookup_key_price_on_another_product_is_drift_not_a_match(self) -> None:
+        # Gate LOW-3: a same-shape lookup_key price owned by a different product was reported in_sync.
+        existing = [{"id": "prod_EXIST", "name": "Pro", "metadata": {"slug": "pro"}}]
+        stray = {"id": "price_STRAY", "lookup_key": "pro_usd_2900_month", "currency": "usd",
+                 "unit_amount": 2900, "recurring": {"interval": "month", "interval_count": 1}}
+        for product_ref in ("prod_OTHER", {"id": "prod_OTHER"}):
+            with self.subTest(product_ref=product_ref):
+                client = self._client(remote_products=existing, remote_prices=[{**stray, "product": product_ref}])
+                diff = diff_catalog_spec(client, _CATALOG_SPEC)
+                self.assertFalse(diff["in_sync"])
+                self.assertEqual(diff["missing_prices"][0]["drift_from_price_id"], "price_STRAY")
+                sync_catalog_spec(client, _CATALOG_SPEC, apply=True, confirm_plan=diff["plan_sha256"])
+                (_, path, params, _), = client.posts()
+                self.assertEqual((path, params["product"]), ("/v1/prices", "prod_EXIST"))
+                self.assertTrue(params["transfer_lookup_key"])
+        # Unmatched product: the new product gets the price instead of leaving it on the old one.
+        client = self._client(remote_prices=[{**stray, "product": "prod_OTHER"}])
+        diff = diff_catalog_spec(client, _CATALOG_SPEC)
+        self.assertEqual(diff["missing_prices"][0]["drift_from_price_id"], "price_STRAY")
+        sync_catalog_spec(client, _CATALOG_SPEC, apply=True, confirm_plan=diff["plan_sha256"])
+        self.assertEqual([p[1] for p in client.posts()], ["/v1/products", "/v1/prices"])
+        self.assertEqual(client.posts()[1][2]["product"], "prod_NEW1")
+
     def test_malformed_created_ids_halt_before_readback(self) -> None:
         # LOW-4: API-returned ids are validated before being interpolated into readback paths.
         client = self._client()
@@ -808,6 +831,35 @@ class DoctorAndCliTests(unittest.TestCase):
         self.assertEqual(out["credentials"]["key_kind"], "publishable")
         self.assertFalse(out["credentials"]["valid_secret_key"])
         self.assertNotIn("pk_live_wrongSlot", raw)
+
+    def test_non_ascii_v1_token_is_clean_mismatch(self) -> None:
+        # Gate LOW-2: compare_digest raised TypeError on a non-ASCII str signature token.
+        out = verify_stripe_webhook_signature(SNAPSHOT_EVENT, f"t={NOW},v1=\u00fc", WH_SECRET, now_timestamp=NOW)
+        self.assertEqual((out["valid"], out["reason"]), (False, "signature_mismatch"))
+
+    def test_cli_payload_file_is_verified_over_raw_bytes(self) -> None:
+        # Gate LOW-1: @file payloads were read as lossy text (CRLF -> LF, bad UTF-8 -> U+FFFD).
+        body = SNAPSHOT_EVENT.encode("utf-8") + b"\r\n\xff"
+        good = sign_stripe_webhook_payload(body, WH_SECRET, timestamp=NOW)
+        lossy = sign_stripe_webhook_payload(body.replace(b"\r\n", b"\n").decode("utf-8", "replace"),
+                                            WH_SECRET, timestamp=NOW)
+        with tempfile.TemporaryDirectory() as tmp:
+            secret_file = Path(tmp) / "whsec.txt"
+            secret_file.write_text(WH_SECRET + "\n", encoding="utf-8")
+            payload_file = Path(tmp) / "body.bin"
+            payload_file.write_bytes(body)
+            with _stripe_env():
+                rc, raw = _run_cli(["verify-webhook", "--payload", f"@{payload_file}", "--signature",
+                                    good["stripe_signature"], "--secret-file", str(secret_file), "--now", str(NOW)])
+                self.assertEqual(rc, 0, raw)
+                self.assertEqual(json.loads(raw)["payload_sha256"], hashlib.sha256(body).hexdigest())
+                rc, raw = _run_cli(["verify-webhook", "--payload", f"@{payload_file}", "--signature",
+                                    lossy["stripe_signature"], "--secret-file", str(secret_file), "--now", str(NOW)])
+                self.assertEqual(rc, 1)
+                rc, raw = _run_cli(["sign-webhook", "--payload", f"@{payload_file}", "--secret-file",
+                                    str(secret_file), "--timestamp", str(NOW)])
+                self.assertEqual(rc, 0, raw)
+                self.assertEqual(json.loads(raw)["v1"], good["v1"])
 
     def test_cli_verify_webhook_exit_codes_and_raw_secret_refusal(self) -> None:
         sig = sign_stripe_webhook_payload(SNAPSHOT_EVENT, WH_SECRET, timestamp=NOW)["stripe_signature"]

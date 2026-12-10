@@ -15,6 +15,7 @@ from .api import (
     StripeError,
     detect_stripe_cli,
     resolve_credentials,
+    safe_read_bytes_file,
     safe_read_text_file,
     safe_write_text_file,
 )
@@ -65,9 +66,10 @@ def _write_output_file(path_str: str, content: str, *, overwrite: bool = False) 
     return safe_write_text_file(path_str, content, overwrite=overwrite)
 
 
-def _load_payload_arg(value: str) -> str:
+def _load_payload_arg(value: str) -> str | bytes:
     if value.startswith("@"):
-        _, content = safe_read_text_file(value[1:], label="payload file")
+        # Raw bytes: the signature covers the exact body Stripe sent (CRLF / non-UTF-8 bytes preserved).
+        _, content = safe_read_bytes_file(value[1:], label="payload file")
         return content
     return value
 
