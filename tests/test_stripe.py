@@ -550,7 +550,7 @@ class ResourcesAndReleaseHygieneTests(unittest.TestCase):
             classify_fn(raw_body, "t=not_an_int,v1=deadbeef", "whsec_new_key")
 
     def test_b2b_invoice_radar_create_void_and_blueprint(self) -> None:
-        # 1. Custom field validation (2026-11-18.endive: max 4 fields, name <= 40 chars, value <= 140 chars)
+        # 1. Custom field validation (2026-12-16.endive: max 4 fields, name <= 40 chars, value <= 140 chars)
         self.assertEqual(MAX_INVOICE_CUSTOM_FIELDS, 4)
         self.assertEqual(MAX_INVOICE_CUSTOM_FIELD_NAME_LEN, 40)
         self.assertEqual(MAX_INVOICE_CUSTOM_FIELD_VALUE_LEN, 140)
@@ -726,7 +726,7 @@ class ResourcesAndReleaseHygieneTests(unittest.TestCase):
 
 class EndivePinThinWebhookAndRoutesTests(unittest.TestCase):
     def test_default_stripe_version_header_and_account_opt_out(self) -> None:
-        self.assertEqual(DEFAULT_STRIPE_API_VERSION, "2026-11-18.endive")
+        self.assertEqual(DEFAULT_STRIPE_API_VERSION, "2026-12-16.endive")
 
         captured_headers: list[dict[str, str]] = []
 
@@ -745,13 +745,13 @@ class EndivePinThinWebhookAndRoutesTests(unittest.TestCase):
                 captured_headers.append({k.lower(): v for k, v in req.header_items()})
                 return _FakeResponse()
 
-        # 1. Default pin sends Stripe-Version: 2026-11-18.endive
+        # 1. Default pin sends Stripe-Version: 2026-12-16.endive
         default_client = StripeClient("sk_test_fake1234567890")
-        self.assertEqual(default_client.api_version, "2026-11-18.endive")
+        self.assertEqual(default_client.api_version, "2026-12-16.endive")
         self.assertEqual(default_client.api_version_source, "default_pin")
         with patch("legends_stripe.api.build_safe_opener", return_value=_FakeOpener()):
             default_client.request("GET", "/v1/account")
-        self.assertEqual(captured_headers[-1].get("stripe-version"), "2026-11-18.endive")
+        self.assertEqual(captured_headers[-1].get("stripe-version"), "2026-12-16.endive")
 
         # 2. Account opt-out omits Stripe-Version header
         acct_client = StripeClient("sk_test_fake1234567890", api_version="account")
@@ -765,7 +765,7 @@ class EndivePinThinWebhookAndRoutesTests(unittest.TestCase):
         with patch.dict(os.environ, {"STRIPE_SECRET_KEY": "sk_test_fake1234567890"}, clear=False):
             os.environ.pop("STRIPE_API_VERSION", None)
             creds_def = resolve_credentials()
-            self.assertEqual(creds_def["api_version"], "2026-11-18.endive")
+            self.assertEqual(creds_def["api_version"], "2026-12-16.endive")
             self.assertEqual(creds_def["api_version_source"], "default_pin")
 
             buf = io.StringIO()
@@ -773,10 +773,10 @@ class EndivePinThinWebhookAndRoutesTests(unittest.TestCase):
                 rc = cli_main(["doctor", "--live"])
             self.assertEqual(rc, 0)
             doc_live = json.loads(buf.getvalue())
-            self.assertEqual(doc_live["api_version"]["effective"], "2026-11-18.endive")
+            self.assertEqual(doc_live["api_version"]["effective"], "2026-12-16.endive")
             self.assertEqual(doc_live["api_version"]["source"], "default_pin")
             self.assertTrue(doc_live["api_version"]["sends_stripe_version_header"])
-            self.assertEqual(doc_live["live_account"]["api_version"], "2026-11-18.endive")
+            self.assertEqual(doc_live["live_account"]["api_version"], "2026-12-16.endive")
             self.assertEqual(doc_live["live_account"]["api_version_source"], "default_pin")
 
         with patch.dict(os.environ, {"STRIPE_API_VERSION": "2025-03-31.basil"}, clear=False):
@@ -800,7 +800,7 @@ class EndivePinThinWebhookAndRoutesTests(unittest.TestCase):
 
         # 4. Control character injection rejected
         with self.assertRaises(StripeError):
-            resolve_api_version("2026-11-18.endive\r\nX-Injected: 1")
+            resolve_api_version("2026-12-16.endive\r\nX-Injected: 1")
 
     def test_v2_thin_event_webhook_verification_and_snapshot_compat(self) -> None:
         secret = "whsec_thin_unit_test_secret"
@@ -1326,7 +1326,7 @@ class SecurityAndContractHardeningTests(unittest.TestCase):
         self.assertIsNone(validate_api_version(None))
         self.assertIsNone(validate_api_version(""))
         self.assertIsNone(validate_api_version("   "))
-        self.assertEqual(validate_api_version("2026-11-18.endive"), "2026-11-18.endive")
+        self.assertEqual(validate_api_version("2026-12-16.endive"), "2026-12-16.endive")
         self.assertEqual(validate_api_version(" 2025-03-31.basil "), "2025-03-31.basil")
         self.assertEqual(validate_api_version("2024-06-20"), "2024-06-20")
         self.assertEqual(validate_api_version("account"), "account")
@@ -1334,17 +1334,17 @@ class SecurityAndContractHardeningTests(unittest.TestCase):
 
         fake_live_secret = "sk_" + "live_dummy123456789012"
         bad_values = [
-            "2026-11-18.endive\r\n",
-            "2026-11-18.endive\n",
-            "2026-11-18.endive\t",
+            "2026-12-16.endive\r\n",
+            "2026-12-16.endive\n",
+            "2026-12-16.endive\t",
             "account\r\n",
-            "2026-11-18.endive\x00",
-            "2026-11-18.endive\u2028X-Injected: 1",
-            "2026-11-18.endive\u2028",
-            "2026-11-18.endive\u20ac",
-            "2026-11-18.endive\x85",
+            "2026-12-16.endive\x00",
+            "2026-12-16.endive\u2028X-Injected: 1",
+            "2026-12-16.endive\u2028",
+            "2026-12-16.endive\u20ac",
+            "2026-12-16.endive\x85",
             "not-a-version",
-            "2026-11-18.endive extra",
+            "2026-12-16.endive extra",
             "2026/11/18",
             fake_live_secret,
         ]
@@ -1369,7 +1369,7 @@ class SecurityAndContractHardeningTests(unittest.TestCase):
         # CLI doctor --api-version with non-ASCII U+2028 returns clean JSON StripeError (no UnicodeEncodeError)
         buf = io.StringIO()
         with patch("sys.stdout", buf):
-            rc = cli_main(["doctor", "--api-version", "2026-11-18.endive\u2028X-Injected: 1", "--json"])
+            rc = cli_main(["doctor", "--api-version", "2026-12-16.endive\u2028X-Injected: 1", "--json"])
         self.assertEqual(rc, 1)
         payload = json.loads(buf.getvalue())
         self.assertFalse(payload["ok"])

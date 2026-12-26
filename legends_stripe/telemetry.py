@@ -124,8 +124,10 @@ def build_treasury_telemetry(
             # Standalone Stripe fee (e.g. Stripe Billing 0.7% pay-as-you-go, Invoicing 0.4% Starter / 0.5% Plus, or custom domain fee)
             billing_drag = abs(amount) + fee
             billing_usage_fees_cents += billing_drag
-        elif t_type in ("refund", "payment_refund"):
-            refunds_gross_cents += abs(amount)
+        elif t_type in ("refund", "payment_refund", "refund_failure", "payment_refund_failure"):
+            # Signed: a refund withdrawal is negative (-amount increases refunds_gross_cents);
+            # a refund_failure reversal is positive and offsets the failed refund.
+            refunds_gross_cents -= amount
             if fee:
                 other_fees_cents += fee
         elif t_type in ("adjustment", "dispute") and (
@@ -139,6 +141,7 @@ def build_treasury_telemetry(
             if fee:
                 other_fees_cents += fee
 
+    refunds_gross_cents = max(refunds_gross_cents, 0)
     disputes_cents = max(disputes_cents, 0)
     total_fees_cents = card_processing_fees_cents + billing_usage_fees_cents + other_fees_cents
     effective_fee_rate_pct = (
@@ -165,6 +168,8 @@ def build_treasury_telemetry(
         net = int(bt.get("net", amount - fee))
         desc = ch.get("description") or (ch.get("calculated_statement_descriptor") or "Stripe Charge")
         refunded = bool(ch.get("refunded"))
+        amount_refunded = int(ch.get("amount_refunded") or (amount if refunded else 0))
+        partially_refunded = (not refunded) and amount_refunded > 0
 
         # Filter temporary $1.00 3DS card setup verifications that are immediately refunded/voided with 0 fee
         if refunded and fee == 0 and ("3ds verification" in desc.lower() or not bt_id):
@@ -172,11 +177,17 @@ def build_treasury_telemetry(
             continue
 
         stream = classify_charge_stream(desc)
-        bucket = streams.setdefault(stream, {"count": 0, "gross_cents": 0, "fee_cents": 0, "net_cents": 0})
+        bucket = streams.setdefault(
+            stream,
+            {"count": 0, "gross_cents": 0, "fee_cents": 0, "net_cents": 0, "refunded_count": 0, "amount_refunded_cents": 0},
+        )
         bucket["count"] += 1
         bucket["gross_cents"] += amount
         bucket["fee_cents"] += fee
         bucket["net_cents"] += net
+        if refunded or partially_refunded:
+            bucket["refunded_count"] += 1
+            bucket["amount_refunded_cents"] += amount_refunded
 
         billing_details = ch.get("billing_details") or {}
         created_ts = int(ch.get("created", 0))
@@ -196,6 +207,8 @@ def build_treasury_telemetry(
                 "currency": (ch.get("currency") or default_currency).lower(),
                 "description": desc,
                 "refunded": refunded,
+                "partially_refunded": partially_refunded,
+                "amount_refunded_cents": amount_refunded,
             }
         )
 
@@ -204,6 +217,7 @@ def build_treasury_telemetry(
         s_gross = s_data["gross_cents"]
         s_fee = s_data["fee_cents"]
         s_net = s_data["net_cents"]
+        s_ref = s_data["amount_refunded_cents"]
         revenue_streams[s_name] = {
             "count": s_data["count"],
             "gross_cents": s_gross,
@@ -213,6 +227,9 @@ def build_treasury_telemetry(
             "net_cents": s_net,
             "net_formatted": format_usd(s_net, default_currency),
             "card_drag_pct": round((s_fee / s_gross) * 100.0, 2) if s_gross > 0 else 0.0,
+            "refunded_count": s_data["refunded_count"],
+            "amount_refunded_cents": s_ref,
+            "amount_refunded_formatted": format_usd(-s_ref, default_currency),
         }
 
     settings = account.get("settings") or {}
@@ -261,9 +278,12 @@ def build_treasury_telemetry(
             "billing_usage_fees_cents": billing_usage_fees_cents,
             "billing_usage_fees_formatted": format_usd(-billing_usage_fees_cents, default_currency),
             "other_fees_cents": other_fees_cents,
+            "other_fees_formatted": format_usd(-other_fees_cents, default_currency),
             "effective_fee_rate_pct": effective_fee_rate_pct,
             "refunds_gross_cents": refunds_gross_cents,
+            "refunds_gross_formatted": format_usd(-refunds_gross_cents, default_currency),
             "disputes_cents": disputes_cents,
+            "disputes_formatted": format_usd(-disputes_cents, default_currency),
             "net_retained_cash_cents": net_all_non_payout_cents,
             "net_retained_cash_formatted": format_usd(net_all_non_payout_cents, default_currency),
             "total_payouts_cents": payouts_cents,
@@ -284,6 +304,9 @@ def render_telemetry_markdown(report: dict[str, Any]) -> str:
     rev = report["revenue_and_drag"]
     cur = bal["currency"]
     sched = acct["payout_schedule"].get("interval", "unknown").capitalize()
+    other_fees_fmt = rev.get("other_fees_formatted") or format_usd(-int(rev.get("other_fees_cents", 0)), cur)
+    refunds_fmt = rev.get("refunds_gross_formatted") or format_usd(-int(rev.get("refunds_gross_cents", 0)), cur)
+    disputes_fmt = rev.get("disputes_formatted") or format_usd(-int(rev.get("disputes_cents", 0)), cur)
     lines = [
         "---",
         "type: telemetry",
@@ -307,7 +330,8 @@ def render_telemetry_markdown(report: dict[str, Any]) -> str:
         f"- **Payouts Enabled**: {acct['payouts_enabled']}",
         f"- **Payout Schedule**: **{sched}** ({rev['executed_payouts_count']} payouts executed)",
         f"- **Historical Gross Revenue**: **{rev['gross_revenue_formatted']}** across {rev['verified_charges_count']} verified client payments ({rev.get('card_verifications_3ds_count', 0)} zero-fee 3DS card setup verifications filtered)",
-        f"- **Stripe Drag (Fees)**: **{rev['total_fees_formatted']}** ({rev['card_processing_fees_formatted']} card processing fees, {rev['billing_usage_fees_formatted']} billing/platform usage fees, effective drag: {rev['effective_fee_rate_pct']}%)",
+        f"- **Stripe Drag (Fees)**: **{rev['total_fees_formatted']}** ({rev['card_processing_fees_formatted']} card processing fees, {rev['billing_usage_fees_formatted']} billing/platform usage fees, {other_fees_fmt} other/dispute fees, effective drag: {rev['effective_fee_rate_pct']}%)",
+        f"- **Refunds and Disputes**: Refunds: **{refunds_fmt}** | Disputes: **{disputes_fmt}**",
         f"- **Net Retained Cash**: **{rev['net_retained_cash_formatted']}** (reconciliation variance: {rev['reconciliation_variance_formatted']})",
         "",
         "## Revenue Streams and Drag Breakdown",
@@ -332,8 +356,14 @@ def render_telemetry_markdown(report: dict[str, Any]) -> str:
             fee_s = format_usd(-ev["fee_cents"], cur)
             net_s = format_usd(ev["net_cents"], cur)
             clean_desc = " ".join(str(ev.get("description") or "Stripe Charge").split())
+            refund_tag = ""
+            if ev.get("refunded"):
+                refund_tag = " | [REFUNDED]"
+            elif int(ev.get("amount_refunded_cents") or 0) > 0:
+                ref_amt_s = format_usd(int(ev["amount_refunded_cents"]), cur)
+                refund_tag = f" | [PARTIALLY REFUNDED: {ref_amt_s}]"
             lines.append(
-                f"{idx}. {who}{email_part}: **+{gross_s}** ({ev['date']}) | Fee: {fee_s} | Net: +{net_s} | {clean_desc}"
+                f"{idx}. {who}{email_part}: **+{gross_s}** ({ev['date']}) | Fee: {fee_s} | Net: +{net_s} | {clean_desc}{refund_tag}"
             )
     return "\n".join(lines) + "\n"
 

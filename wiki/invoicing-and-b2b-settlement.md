@@ -17,7 +17,7 @@ A classic Stripe Invoicing trap occurs when an integration creates an Invoice It
 
 `legends-stripe` validates all B2B invoice inputs offline before issuing any network call:
 
-- **`custom_fields`**: Maximum **4** entries per invoice. On Stripe `2026-11-18.endive`, each `name` may be **1 to 40 printable characters** and each `value` may be **1 to 140 printable characters** (`custom_fields[i][name]`, `custom_fields[i][value]`). Exceeding these limits triggers an immediate Stripe HTTP 400 error if not caught before draft creation.
+- **`custom_fields`**: Maximum **4** entries per invoice. On Stripe `2026-12-16.endive`, each `name` may be **1 to 40 printable characters** and each `value` may be **1 to 140 printable characters** (`custom_fields[i][name]`, `custom_fields[i][value]`). Exceeding these limits triggers an immediate Stripe HTTP 400 error if not caught before draft creation.
 - **Line-item and Invoice `description`**: Maximum **500 characters**.
 - **`footer`**: Maximum **500 characters**.
 - **`days_until_due`**: Integer from **1 to 365** when `collection_method="send_invoice"`.
@@ -46,7 +46,7 @@ Stripe provides a Dashboard toggle (**Settings > Billing > Invoices > Let custom
 
 Run `legends-stripe invoice-radar` to inspect `/v1/invoices` across your Stripe account:
 
-- Separates **standalone B2B invoices** (no `subscription` and no `parent.subscription_details.subscription` on `2026-11-18.endive`) from recurring **subscription invoices**.
+- Separates **standalone B2B invoices** (no `subscription` and no `parent.subscription_details.subscription` on `2026-12-16.endive`) from recurring **subscription invoices**.
 - Computes `open_receivables_cents_by_currency` and `paid_volume_cents_by_currency`.
 - Lists all open `send_invoice` receivables with their `hosted_invoice_url`, `invoice_pdf`, `due_date`, and overdue aging (`is_overdue`, `days_overdue`).
 - Flags unfinalized `draft` invoices and any `custom_fields` violating the 4-field / 40-char name / 140-char value rule.

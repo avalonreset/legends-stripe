@@ -21,7 +21,7 @@ from typing import Any
 from . import __version__
 
 DEFAULT_BASE_URL = "https://api.stripe.com"
-DEFAULT_STRIPE_API_VERSION = "2026-11-18.endive"
+DEFAULT_STRIPE_API_VERSION = "2026-12-16.endive"
 ACCOUNT_API_VERSION_OPT_OUT = "account"
 ALLOWED_HOSTS = {"api.stripe.com"}
 FORBIDDEN_STATEMENT_CHARS = set("<>\\'\"*")
@@ -41,6 +41,13 @@ SOFT_LAND_WEBHOOK_EVENTS = (
     "customer.subscription.deleted",
 )
 
+MONEY_GUARD_WEBHOOK_EVENTS = (
+    "charge.refunded",
+    "charge.refund.updated",
+    "charge.dispute.created",
+    "charge.dispute.closed",
+)
+
 
 def scrub_secrets(text: str) -> str:
     """Redact any Stripe secret or webhook signing token from error or log strings."""
@@ -49,13 +56,35 @@ def scrub_secrets(text: str) -> str:
 
 def validate_stripe_id(value: str, *, expected_prefix: str | tuple[str, ...] | None = None, field_name: str = "id") -> str:
     """Validate that a Stripe resource identifier is a single safe path token (prevents CWE-22 path traversal)."""
-    cleaned = (value or "").strip()
+    if not isinstance(value, str):
+        raise StripeError(f"Invalid Stripe {field_name} format: expected a string.")
+    cleaned = value.strip()
     if not STRIPE_ID_RE.fullmatch(cleaned):
         raise StripeError(f"Invalid Stripe {field_name} format: {scrub_secrets(cleaned)!r}")
     if expected_prefix is not None:
         prefixes = (expected_prefix,) if isinstance(expected_prefix, str) else expected_prefix
         if not any(cleaned.startswith(p) for p in prefixes):
             raise StripeError(f"Expected Stripe {field_name} starting with {prefixes}, got {scrub_secrets(cleaned)!r}")
+    return cleaned
+
+
+def validate_idempotency_key(value: str | None, *, field_name: str = "idempotency_key") -> str | None:
+    """Validate an optional Idempotency-Key header (1..255 printable ASCII chars, no control chars)."""
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise StripeError(f"Invalid {field_name} value: expected a string.")
+    if _HEADER_CONTROL_RE.search(value):
+        raise StripeError(f"Invalid {field_name} value: control characters are not allowed.")
+    if not value.isascii():
+        raise StripeError(f"Invalid {field_name} value: non-ASCII characters are not allowed.")
+    cleaned = value.strip()
+    if not cleaned:
+        raise StripeError(f"Invalid {field_name} value: must not be empty or whitespace.")
+    if len(cleaned) > 255:
+        raise StripeError(
+            f"Invalid {field_name} value: exceeds Stripe 255-character limit ({len(cleaned)} chars)."
+        )
     return cleaned
 
 
@@ -697,8 +726,10 @@ class StripeClient:
         else:
             body = encode_stripe_form(params)
             headers["Content-Type"] = "application/x-www-form-urlencoded"
-            if idempotency_key:
-                headers["Idempotency-Key"] = idempotency_key
+            if idempotency_key is not None:
+                validated_idem = validate_idempotency_key(idempotency_key)
+                if validated_idem is not None:
+                    headers["Idempotency-Key"] = validated_idem
 
         req = urllib.request.Request(url, data=body, headers=headers, method=method_u)
         opener = build_safe_opener()
@@ -716,7 +747,10 @@ class StripeClient:
                         status=getattr(resp, "status", None),
                     ) from exc
                 if not isinstance(data, dict):
-                    raise StripeError(f"Stripe returned an unexpected JSON shape on {method_u} {rel}")
+                    raise StripeError(
+                        f"Stripe returned an unexpected JSON shape on {method_u} {rel}",
+                        status=getattr(resp, "status", None),
+                    )
                 return data
         except urllib.error.HTTPError as exc:
             raw_err = exc.read(65536).decode("utf-8", errors="replace") if exc.fp else ""

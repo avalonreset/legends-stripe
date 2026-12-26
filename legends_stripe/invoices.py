@@ -27,7 +27,7 @@ _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 
 def validate_invoice_custom_fields(custom_fields: list[dict[str, str]] | None) -> list[str]:
-    """Validate Stripe Invoicing custom_fields (2026-11-18.endive: max 4 fields, name 1..40 chars, value 1..140 chars)."""
+    """Validate Stripe Invoicing custom_fields (2026-12-16.endive: max 4 fields, name 1..40 chars, value 1..140 chars)."""
     if not custom_fields:
         return []
     issues: list[str] = []

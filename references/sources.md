@@ -4,7 +4,7 @@ All operational rules and schema validators in `legends-stripe` are grounded in 
 
 1. **Stripe API Reference (v1 REST, Versioning, Form-Encoding, and Authentication)**:
    - https://docs.stripe.com/api
-   - https://docs.stripe.com/api/versioning (tested default pin: `2026-11-18.endive`)
+   - https://docs.stripe.com/api/versioning (tested default pin: `2026-12-16.endive`)
    - https://docs.stripe.com/changelog
    - https://docs.stripe.com/api/authentication
    - https://docs.stripe.com/api/idempotent_requests
@@ -34,11 +34,11 @@ All operational rules and schema validators in `legends-stripe` are grounded in 
 7. **Stripe Invoicing, Hosted Invoice Page, and B2B Settlement**:
    - https://docs.stripe.com/invoicing
    - https://docs.stripe.com/api/invoices/object
-   - https://docs.stripe.com/api/invoices/create (`custom_fields`: max 4 fields, `name` <= 40 chars, `value` <= 140 chars on `2026-11-18.endive`)
+   - https://docs.stripe.com/api/invoices/create (`custom_fields`: max 4 fields, `name` <= 40 chars, `value` <= 140 chars on `2026-12-16.endive`)
    - https://docs.stripe.com/api/invoiceitems/object
    - https://docs.stripe.com/invoicing/hosted-invoice-page
 8. **Stripe CLI, Official Hosted MCP, and Agent API Key Policy**:
-   - https://github.com/stripe/stripe-cli/releases (reference baseline: Stripe CLI `1.55.17`)
+   - https://github.com/stripe/stripe-cli/releases (reference baseline: Stripe CLI `1.57.0`)
    - https://docs.stripe.com/mcp (hosted remote MCP at `https://mcp.stripe.com`; official **2027-01-11** cutoff for full-access secret keys and non-agent restricted keys)
    - https://docs.stripe.com/keys#agent-keys (Agent API key authorization tag)
    - https://github.com/stripe/agent-toolkit (deprecated `ai-packages-final`: `@stripe/agent-toolkit`, `stripe-agent-toolkit`, `@stripe/mcp`, `@stripe/ai-sdk`, `@stripe/token-meter`)

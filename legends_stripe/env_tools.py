@@ -12,6 +12,7 @@ from .api import (
     classify_stripe_key,
     load_dotenv_file,
     safe_read_text_file,
+    scrub_secrets,
     validate_stripe_id,
 )
 from .telemetry import format_cents
@@ -65,7 +66,7 @@ def audit_env_file(
             continue
         k, v = line.split("=", 1)
         var_name = k.strip()
-        val = v.strip().strip('"').strip("'")
+        val = v.strip().strip('"').strip("'").strip()
         upper_name = var_name.upper()
 
         if "STRIPE" in upper_name and not val:
@@ -80,7 +81,7 @@ def audit_env_file(
             )
             continue
 
-        if upper_name in SECRET_KEY_VARS or ("STRIPE" in upper_name and val.startswith(("sk_test_", "sk_live_", "rk_test_", "rk_live_"))):
+        if upper_name in SECRET_KEY_VARS or val.startswith(("sk_test_", "sk_live_", "rk_test_", "rk_live_")):
             info = classify_stripe_key(val)
             key_findings.append(
                 {
@@ -174,17 +175,24 @@ def audit_env_file(
                 }
             )
         elif ("STRIPE_PRICE" in upper_name or "STRIPE_PRODUCT" in upper_name) and val:
-            errors.append(
-                {
-                    "kind": "malformed_resource_id",
-                    "variable": var_name,
-                    "line": idx,
-                    "value": val,
-                    "message": f"{var_name} on line {idx} does not start with price_ or prod_ ('{val}').",
-                }
-            )
+            safe_val = scrub_secrets(val)
+            has_secret = safe_val != val
+            err_entry: dict[str, Any] = {
+                "kind": "malformed_resource_id",
+                "variable": var_name,
+                "line": idx,
+                "message": f"{var_name} on line {idx} does not start with price_ or prod_ ('{safe_val}').",
+            }
+            if not has_secret:
+                err_entry["value"] = safe_val
+            errors.append(err_entry)
 
-    if secret_modes and publishable_modes and secret_modes != publishable_modes:
+    internal_mode_mismatch = (
+        len(secret_modes) > 1
+        or len(publishable_modes) > 1
+        or bool(secret_modes and publishable_modes and secret_modes != publishable_modes)
+    )
+    if internal_mode_mismatch:
         errors.append(
             {
                 "kind": "key_mode_mismatch",
@@ -196,6 +204,24 @@ def audit_env_file(
                 ),
             }
         )
+
+    if verify_live and client is not None and client.mode in {"test", "live"} and not internal_mode_mismatch:
+        mismatched_secrets = sorted(m for m in secret_modes if m != client.mode)
+        mismatched_pubs = sorted(m for m in publishable_modes if m != client.mode)
+        if mismatched_secrets or mismatched_pubs:
+            errors.append(
+                {
+                    "kind": "client_env_mode_mismatch",
+                    "client_mode": client.mode,
+                    "secret_modes": sorted(secret_modes),
+                    "publishable_modes": sorted(publishable_modes),
+                    "message": (
+                        f"Target .env key modes (secret={sorted(secret_modes)}, "
+                        f"publishable={sorted(publishable_modes)}) do not match active StripeClient mode "
+                        f"('{client.mode}')."
+                    ),
+                }
+            )
 
     if verify_live and client is not None:
         for item in referenced_ids:

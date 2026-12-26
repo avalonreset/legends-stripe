@@ -28,6 +28,17 @@ export const POST: APIRoute = async ({ request, url }) => {
   const lookupKey = String(body.lookup_key || "").trim();
   const explicitPriceId = String(body.price_id || "").trim();
   const customerEmail = String(body.email || "").trim();
+  const rawIdemKey =
+    typeof body.idempotency_key === "string"
+      ? body.idempotency_key.trim()
+      : (request.headers.get("idempotency-key") || "").trim();
+
+  if (explicitPriceId && !/^price_[A-Za-z0-9_]+$/.test(explicitPriceId)) {
+    return new Response(JSON.stringify({ ok: false, error: "invalid_price_id" }), { status: 400 });
+  }
+  if (rawIdemKey && !/^[\\x21-\\x7e]{1,255}$/.test(rawIdemKey)) {
+    return new Response(JSON.stringify({ ok: false, error: "invalid_idempotency_key" }), { status: 400 });
+  }
 
   let priceId = explicitPriceId;
   let mode: "payment" | "subscription" = body.mode === "subscription" ? "subscription" : "payment";
@@ -73,13 +84,18 @@ export const POST: APIRoute = async ({ request, url }) => {
     form.set("branding_settings[logo][file]", liveLogoFile);
   }
 
+  const sessionHeaders: Record<string, string> = {
+    Authorization: `Bearer ${secretKey}`,
+    "Content-Type": "application/x-www-form-urlencoded",
+    "Stripe-Version": STRIPE_API_VERSION,
+  };
+  if (rawIdemKey) {
+    sessionHeaders["Idempotency-Key"] = rawIdemKey;
+  }
+
   const sessionResp = await fetch(`${STRIPE_API}/checkout/sessions`, {
     method: "POST",
-    headers: {
-      Authorization: `Bearer ${secretKey}`,
-      "Content-Type": "application/x-www-form-urlencoded",
-      "Stripe-Version": STRIPE_API_VERSION,
-    },
+    headers: sessionHeaders,
     body: form.toString(),
   });
   const session = await sessionResp.json();
@@ -107,35 +123,52 @@ import crypto from "node:crypto";
 
 const TOLERANCE_SECONDS = 300;
 
-export function verifyStripeSignature(rawBody: string, sigHeader: string, secret: string): boolean {
-  if (!sigHeader || !secret) return false;
+export function verifyStripeSignature(
+  rawBody: Buffer | Uint8Array | string,
+  sigHeader: string,
+  secret: string
+): boolean {
+  const trimmedSecret = typeof secret === "string" ? secret.trim() : "";
+  if (!sigHeader || !trimmedSecret) return false;
   let timestamp = 0;
   const signatures: string[] = [];
   for (const part of sigHeader.split(",")) {
-    const [k, v] = part.trim().split("=", 2);
-    if (k === "t") timestamp = Number(v);
-    if (k === "v1" && v) signatures.push(v);
+    const idx = part.indexOf("=");
+    if (idx === -1) continue;
+    const k = part.slice(0, idx).trim();
+    const v = part.slice(idx + 1).trim();
+    if (k === "t") {
+      if (!/^\\d+$/.test(v)) return false;
+      timestamp = Number(v);
+    } else if (k === "v1" && v) {
+      signatures.push(v);
+    }
   }
-  if (!timestamp || signatures.length === 0) return false;
-  const age = Math.abs(Math.floor(Date.now() / 1000) - timestamp);
-  if (age > TOLERANCE_SECONDS) return false;
+  if (!Number.isSafeInteger(timestamp) || timestamp <= 0 || signatures.length === 0) return false;
 
+  const rawBuf = typeof rawBody === "string" ? Buffer.from(rawBody, "utf8") : Buffer.from(rawBody);
   const expected = crypto
-    .createHmac("sha256", secret)
-    .update(`${timestamp}.${rawBody}`, "utf8")
+    .createHmac("sha256", trimmedSecret)
+    .update(Buffer.from(`${timestamp}.`, "ascii"))
+    .update(rawBuf)
     .digest("hex");
-  const expectedBuf = Buffer.from(expected, "utf8");
+  const expectedBuf = Buffer.from(expected, "ascii");
 
-  return signatures.some((candidate) => {
+  const matched = signatures.some((candidate) => {
     const candBuf = Buffer.from(candidate, "utf8");
     return candBuf.length === expectedBuf.length && crypto.timingSafeEqual(candBuf, expectedBuf);
   });
+  if (!matched) return false;
+
+  const age = Math.abs(Math.floor(Date.now() / 1000) - timestamp);
+  if (age > TOLERANCE_SECONDS) return false;
+  return true;
 }
 
 export const POST: APIRoute = async ({ request }) => {
   const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET || import.meta.env.STRIPE_WEBHOOK_SECRET || "";
   const sigHeader = request.headers.get("stripe-signature") || "";
-  const rawBody = await request.text();
+  const rawBody = Buffer.from(await request.arrayBuffer());
 
   if (!verifyStripeSignature(rawBody, sigHeader, webhookSecret)) {
     return new Response(JSON.stringify({ ok: false, error: "signature_invalid_or_missing" }), {
@@ -144,7 +177,19 @@ export const POST: APIRoute = async ({ request }) => {
     });
   }
 
-  const event = JSON.parse(rawBody);
+  let event: Record<string, any>;
+  try {
+    const parsed = JSON.parse(rawBody.toString("utf8"));
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new Error("not_object");
+    }
+    event = parsed;
+  } catch {
+    return new Response(JSON.stringify({ ok: false, error: "invalid_json_payload" }), {
+      status: 400,
+      headers: { "Content-Type": "application/json" },
+    });
+  }
   const type = String(event.type || "");
   const obj = event?.data?.object || {};
 
@@ -255,7 +300,12 @@ function verifyBearerToken(authHeader: string | null, expectedToken: string): bo
   return presented.length === expected.length && crypto.timingSafeEqual(presented, expected);
 }
 
-async function postStripeForm(secretKey: string, path: string, pairs: Array<[string, string]>) {
+async function postStripeForm(
+  secretKey: string,
+  path: string,
+  pairs: Array<[string, string]>,
+  idempotencyKey: string
+) {
   const body = new URLSearchParams(pairs).toString();
   const res = await fetch(`${STRIPE_API}${path}`, {
     method: "POST",
@@ -263,6 +313,7 @@ async function postStripeForm(secretKey: string, path: string, pairs: Array<[str
       Authorization: `Bearer ${secretKey}`,
       "Content-Type": "application/x-www-form-urlencoded",
       "Stripe-Version": STRIPE_API_VERSION,
+      "Idempotency-Key": idempotencyKey,
     },
     body,
   });
@@ -287,66 +338,107 @@ export const POST: APIRoute = async ({ request }) => {
   const companyName = String(body.company_name || "").trim().slice(0, 140);
   const email = String(body.email || "").trim().toLowerCase();
   const invoiceRef = String(body.invoice_reference || "INV-B2B-001").trim().slice(0, 140).trim();
-  const amountCents = Math.round(Number(body.amount_cents));
-  const rawDays = body.days_until_due === undefined || body.days_until_due === null ? 14 : Number(body.days_until_due);
-  const daysUntilDue = Math.round(rawDays);
+  const amountCents = body.amount_cents;
+  const daysUntilDue =
+    body.days_until_due === undefined || body.days_until_due === null ? 14 : body.days_until_due;
   const itemDescription = String(
     body.description || "Completed Technical Advisory & Engineering Services (rendered in full prior to issuance)"
   )
     .trim()
     .slice(0, 500);
+  const rawCallerKey =
+    typeof body.idempotency_key === "string"
+      ? body.idempotency_key.trim()
+      : (request.headers.get("idempotency-key") || "").trim();
 
   if (
     !companyName ||
     !invoiceRef ||
     email.length > 254 ||
     !EMAIL_RE.test(email) ||
+    typeof amountCents !== "number" ||
     !Number.isInteger(amountCents) ||
     amountCents <= 0 ||
     amountCents > 99_999_999 ||
+    typeof daysUntilDue !== "number" ||
     !Number.isInteger(daysUntilDue) ||
     daysUntilDue < 1 ||
-    daysUntilDue > 365
+    daysUntilDue > 365 ||
+    (rawCallerKey && !/^[\\x21-\\x7e]{1,128}$/.test(rawCallerKey))
   ) {
     return new Response(JSON.stringify({ ok: false, error: "invalid_b2b_invoice_parameters" }), { status: 400 });
   }
 
+  const requestHash = crypto
+    .createHash("sha256")
+    .update(
+      JSON.stringify({
+        caller_key: rawCallerKey || null,
+        invoice_reference: invoiceRef,
+        company_name: companyName,
+        email,
+        amount_cents: amountCents,
+        days_until_due: daysUntilDue,
+        description: itemDescription,
+      })
+    )
+    .digest("hex")
+    .slice(0, 32);
+
   try {
     // 1. Create Customer
-    const customer = await postStripeForm(secretKey, "/customers", [
-      ["name", companyName],
-      ["email", email],
-      ["metadata[company_name]", companyName],
-      ["metadata[invoice_reference]", invoiceRef],
-    ]);
+    const customer = await postStripeForm(
+      secretKey,
+      "/customers",
+      [
+        ["name", companyName],
+        ["email", email],
+        ["metadata[company_name]", companyName],
+        ["metadata[invoice_reference]", invoiceRef],
+      ],
+      `b2b-cust-${requestHash}`
+    );
 
     // 2. Create Draft send_invoice (enforce 4 custom_fields: name <= 40 chars, value <= 140 chars on __STRIPE_API_VERSION__)
-    const draft = await postStripeForm(secretKey, "/invoices", [
-      ["customer", customer.id],
-      ["collection_method", "send_invoice"],
-      ["days_until_due", String(daysUntilDue)],
-      ["auto_advance", "false"],
-      ["description", `Invoice ${invoiceRef} - ${companyName}`.slice(0, 500)],
-      ["custom_fields[0][name]", "Invoice Reference"],
-      ["custom_fields[0][value]", invoiceRef.slice(0, 140)],
-      ["custom_fields[1][name]", "Client Entity"],
-      ["custom_fields[1][value]", companyName.slice(0, 140)],
-      ["metadata[invoice_reference]", invoiceRef],
-    ]);
+    const draft = await postStripeForm(
+      secretKey,
+      "/invoices",
+      [
+        ["customer", customer.id],
+        ["collection_method", "send_invoice"],
+        ["days_until_due", String(daysUntilDue)],
+        ["auto_advance", "false"],
+        ["description", `Invoice ${invoiceRef} - ${companyName}`.slice(0, 500)],
+        ["custom_fields[0][name]", "Invoice Reference"],
+        ["custom_fields[0][value]", invoiceRef.slice(0, 140)],
+        ["custom_fields[1][name]", "Client Entity"],
+        ["custom_fields[1][value]", companyName.slice(0, 140)],
+        ["metadata[invoice_reference]", invoiceRef],
+      ],
+      `b2b-draft-${requestHash}`
+    );
 
     // 3. Bind InvoiceItem explicitly to draft.id (prevents orphaned pending invoice items)
-    await postStripeForm(secretKey, "/invoiceitems", [
-      ["customer", customer.id],
-      ["invoice", draft.id],
-      ["amount", String(amountCents)],
-      ["currency", "usd"],
-      ["description", itemDescription],
-    ]);
+    await postStripeForm(
+      secretKey,
+      "/invoiceitems",
+      [
+        ["customer", customer.id],
+        ["invoice", draft.id],
+        ["amount", String(amountCents)],
+        ["currency", "usd"],
+        ["description", itemDescription],
+      ],
+      `b2b-item-${requestHash}`
+    );
 
     // 4. Finalize with auto_advance=false and return Hosted Invoice URL + PDF
-    const finalized = await postStripeForm(secretKey, `/invoices/${encodeURIComponent(draft.id)}/finalize`, [
-      ["auto_advance", "false"],
-    ]);
+    const finalized = await postStripeForm(
+      secretKey,
+      `/invoices/${encodeURIComponent(draft.id)}/finalize`,
+      [["auto_advance", "false"]],
+      `b2b-fin-${requestHash}`
+    );
 
     return new Response(
       JSON.stringify({
@@ -381,6 +473,11 @@ import time
 
 
 def classify_soft_land_event(raw_body: bytes, sig_header: str, webhook_secret: str, tolerance: int = 300) -> dict:
+    if not isinstance(webhook_secret, str) or not webhook_secret.strip():
+        raise ValueError("Missing webhook secret")
+    if isinstance(tolerance, bool) or not isinstance(tolerance, int) or tolerance < 0:
+        raise ValueError("Invalid Stripe-Signature tolerance")
+    raw_bytes = raw_body.encode("utf-8") if isinstance(raw_body, str) else bytes(raw_body)
     ts = 0
     v1_sigs: list[str] = []
     for item in (sig_header or "").split(","):
@@ -394,13 +491,17 @@ def classify_soft_land_event(raw_body: bytes, sig_header: str, webhook_secret: s
                 raise ValueError("Invalid Stripe-Signature timestamp") from exc
         elif k == "v1" and v:
             v1_sigs.append(v)
-    if not ts or not v1_sigs or abs(int(time.time()) - ts) > tolerance:
-        raise ValueError("Invalid or expired Stripe-Signature timestamp")
-    signed = f"{ts}.{raw_body.decode('utf-8')}".encode("utf-8")
-    expected = hmac.new(webhook_secret.encode("utf-8"), signed, hashlib.sha256).hexdigest()
-    if not any(hmac.compare_digest(expected, cand) for cand in v1_sigs):
+    if not ts or not v1_sigs:
+        raise ValueError("Invalid Stripe-Signature header")
+    signed = f"{ts}.".encode("ascii") + raw_bytes
+    expected = hmac.new(webhook_secret.strip().encode("utf-8"), signed, hashlib.sha256).hexdigest().encode("ascii")
+    if not any(hmac.compare_digest(expected, cand.encode("utf-8", errors="replace")) for cand in v1_sigs):
         raise ValueError("Stripe-Signature HMAC mismatch")
-    event = json.loads(raw_body.decode("utf-8"))
+    if tolerance > 0 and abs(int(time.time()) - ts) > tolerance:
+        raise ValueError("Expired Stripe-Signature timestamp")
+    event = json.loads(raw_bytes.decode("utf-8"))
+    if not isinstance(event, dict):
+        raise ValueError("Invalid Stripe webhook event payload")
     etype = event.get("type", "")
     status = (event.get("data", {}).get("object") or {}).get("status", "")
     if etype in ("checkout.session.completed", "invoice.paid") or (etype == "customer.subscription.updated" and status == "active"):

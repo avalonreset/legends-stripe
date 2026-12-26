@@ -2,12 +2,12 @@
   "schema": "legends.knowledge-pack/v1",
   "id": "stripe",
   "module": "legends-stripe",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "entrypoint": "index.md",
   "files": [
     {
       "path": "authentication-and-modes.md",
-      "sha256": "060a04d10d35e9aea8ed3dde81600954a58dd58c1de51cd726b7aaf755d0888e"
+      "sha256": "a0adeeebd8df9f6d0fa75cab82c7bbad30b5967b75e4d7ccc18e3b4454f0aa7a"
     },
     {
       "path": "catalog-and-price-ladders.md",
@@ -23,15 +23,15 @@
     },
     {
       "path": "invoicing-and-b2b-settlement.md",
-      "sha256": "a3e3c9ff4ae07ef7f4a6ad9964f49ff8e8315cd6e5afbd70ef06ae487c89666e"
+      "sha256": "81d1c5b25c462dac0cfc55f3975db0e5b1c3106e681a2c012fcc19a2a23ac866"
     },
     {
       "path": "overview.md",
-      "sha256": "aba2af8d82a13535edd135fd55a5e0b25eeb4457c0b048ce0015e41a2560d9ec"
+      "sha256": "17042c9d2acfaf72f6ec22dd94cc332ac3ce7feb775372627253f271ff426c2d"
     },
     {
       "path": "sources.md",
-      "sha256": "7ecf84c7429259f486e01526d217ed9800ef6ad76e2c79d5c65ceba614d826ae"
+      "sha256": "fe80b9397a9bcb3fe2d1155623de489e81496106f578d0efed627824520e3701"
     },
     {
       "path": "subscriptions-and-dunning.md",

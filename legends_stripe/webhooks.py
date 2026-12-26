@@ -13,6 +13,7 @@ from typing import Any
 
 from . import __version__
 from .api import (
+    MONEY_GUARD_WEBHOOK_EVENTS,
     SOFT_LAND_WEBHOOK_EVENTS,
     StripeClient,
     StripeError,
@@ -50,10 +51,12 @@ def sign_stripe_webhook_payload(
     timestamp: int | None = None,
 ) -> dict[str, Any]:
     """Generate a valid Stripe-Signature header (t=<timestamp>,v1=<hmac_sha256>) for offline webhook testing."""
+    if not isinstance(secret, str) or not secret.strip():
+        raise StripeError("Missing webhook signing secret.")
     raw_bytes = payload.encode("utf-8") if isinstance(payload, str) else payload
     ts = int(timestamp if timestamp is not None else time.time())
     signed_payload = f"{ts}.".encode("ascii") + raw_bytes
-    sig = hmac.new(secret.encode("utf-8"), signed_payload, hashlib.sha256).hexdigest()
+    sig = hmac.new(secret.strip().encode("utf-8"), signed_payload, hashlib.sha256).hexdigest()
     header = f"t={ts},v1={sig}"
     return {
         "ok": True,
@@ -290,6 +293,7 @@ def verify_stripe_webhook_signature(
 
     inspection = inspect_webhook_event_payload(raw_bytes)
     style = inspection["event_style"]
+    json_valid = bool(inspection.get("json_valid", False))
 
     if expected_style in ("thin", "snapshot") and style != expected_style:
         return {
@@ -298,6 +302,7 @@ def verify_stripe_webhook_signature(
             "reason": "unexpected_event_style",
             "expected_style": expected_style,
             "event_style": style,
+            "json_valid": json_valid,
             "timestamp": timestamp,
             "age_seconds": age_seconds,
             "tolerance_seconds": tolerance_seconds,
@@ -310,6 +315,7 @@ def verify_stripe_webhook_signature(
             "valid": False,
             "reason": "invalid_thin_event_payload",
             "event_style": style,
+            "json_valid": json_valid,
             "thin_event_valid": False,
             "thin_event_issues": inspection.get("thin_event_issues", []),
             "timestamp": timestamp,
@@ -327,6 +333,7 @@ def verify_stripe_webhook_signature(
         "replay_protection": "enforced" if tolerance_seconds > 0 else "disabled",
         "payload_sha256": hashlib.sha256(raw_bytes).hexdigest(),
         "event_style": style,
+        "json_valid": json_valid,
     }
     if "event_id" in inspection and inspection["event_id"] is not None:
         result["event_id"] = inspection["event_id"]
@@ -347,15 +354,18 @@ def audit_webhooks(
     client: StripeClient,
     *,
     expected_url: str | None = None,
+    include_money_guard_events: bool = False,
 ) -> dict[str, Any]:
     """Audit registered Stripe webhook endpoints for Soft-Land subscription lifecycle coverage and duplicates."""
     endpoints = client.list_all("/v1/webhook_endpoints", {"limit": 100}, max_items=100)
     required_events = set(SOFT_LAND_WEBHOOK_EVENTS)
+    money_guard_events = set(MONEY_GUARD_WEBHOOK_EVENTS)
 
     by_url: dict[str, list[str]] = {}
     rows: list[dict[str, Any]] = []
     warnings: list[dict[str, Any]] = []
     any_full_coverage = False
+    any_money_guard_coverage = False
 
     for ep in endpoints:
         ep_id = ep.get("id", "unknown")
@@ -365,8 +375,12 @@ def audit_webhooks(
         wildcard = "*" in enabled
         missing_soft_land = [] if wildcard else sorted(required_events - enabled)
         covers_soft_land = (status == "enabled") and (wildcard or not missing_soft_land)
+        missing_money_guard = [] if wildcard else sorted(money_guard_events - enabled)
+        covers_money_guard = (status == "enabled") and (wildcard or not missing_money_guard)
         if covers_soft_land:
             any_full_coverage = True
+        if covers_money_guard:
+            any_money_guard_coverage = True
         by_url.setdefault(url, []).append(ep_id)
 
         rows.append(
@@ -378,6 +392,8 @@ def audit_webhooks(
                 "enabled_events": sorted(enabled),
                 "covers_soft_land_contract": covers_soft_land,
                 "missing_soft_land_events": missing_soft_land,
+                "covers_money_guard_contract": covers_money_guard,
+                "missing_money_guard_events": missing_money_guard,
             }
         )
 
@@ -390,16 +406,27 @@ def audit_webhooks(
                     "message": f"Webhook endpoint {ep_id} ({url}) has status '{status}'.",
                 }
             )
-        elif missing_soft_land:
-            warnings.append(
-                {
-                    "kind": "incomplete_soft_land_events",
-                    "endpoint_id": ep_id,
-                    "url": url,
-                    "missing_events": missing_soft_land,
-                    "message": f"Webhook endpoint {ep_id} ({url}) is missing Soft-Land events: {', '.join(missing_soft_land)}",
-                }
-            )
+        else:
+            if missing_soft_land:
+                warnings.append(
+                    {
+                        "kind": "incomplete_soft_land_events",
+                        "endpoint_id": ep_id,
+                        "url": url,
+                        "missing_events": missing_soft_land,
+                        "message": f"Webhook endpoint {ep_id} ({url}) is missing Soft-Land events: {', '.join(missing_soft_land)}",
+                    }
+                )
+            if include_money_guard_events and missing_money_guard:
+                warnings.append(
+                    {
+                        "kind": "incomplete_money_guard_events",
+                        "endpoint_id": ep_id,
+                        "url": url,
+                        "missing_events": missing_money_guard,
+                        "message": f"Webhook endpoint {ep_id} ({url}) is missing refund/dispute money-guard events: {', '.join(missing_money_guard)}",
+                    }
+                )
 
     for url, ids in by_url.items():
         if url and len(ids) > 1:
@@ -421,6 +448,7 @@ def audit_webhooks(
             "registered": len(matched_rows) > 0,
             "matching_endpoint_ids": [r["id"] for r in matched_rows],
             "enabled_and_covers_soft_land": any(r["covers_soft_land_contract"] for r in matched_rows),
+            "enabled_and_covers_money_guard": any(r["covers_money_guard_contract"] for r in matched_rows),
         }
 
     out: dict[str, Any] = {
@@ -429,6 +457,11 @@ def audit_webhooks(
         "endpoint_count": len(rows),
         "soft_land_contract_events": list(SOFT_LAND_WEBHOOK_EVENTS),
         "has_active_soft_land_endpoint": any_full_coverage,
+        "money_guard_coverage": {
+            "required_events": list(MONEY_GUARD_WEBHOOK_EVENTS),
+            "has_active_money_guard_endpoint": any_money_guard_coverage,
+            "enforced": bool(include_money_guard_events),
+        },
         "endpoints": rows,
         "warnings": warnings,
     }
@@ -466,7 +499,21 @@ def upsert_webhook_endpoint(
         params["description"] = description
 
     action = "webhook-update" if endpoint_id else "webhook-create"
-    plan_obj = {"mode": client.mode, "endpoint_id": endpoint_id, "params": params}
+    prior_state_sha256: str | None = None
+    if endpoint_id:
+        prior = client.request("GET", f"/v1/webhook_endpoints/{endpoint_id}")
+        prior_state_sha256 = plan_digest(
+            "webhook-prior-state",
+            {
+                "url": prior.get("url"),
+                "enabled_events": sorted(prior.get("enabled_events") or []),
+                "status": prior.get("status"),
+                "description": prior.get("description"),
+            },
+        )
+    plan_obj: dict[str, Any] = {"mode": client.mode, "endpoint_id": endpoint_id, "params": params}
+    if prior_state_sha256:
+        plan_obj["prior_state_sha256"] = prior_state_sha256
     digest = plan_digest(action, plan_obj)
 
     if not apply:
@@ -489,6 +536,9 @@ def upsert_webhook_endpoint(
     created = client.request("POST", path, params, idempotency_key=f"legends-stripe:{action}:{digest[:32]}")
     # Never print the returned webhook signing secret raw in logs if created; report presence only
     has_secret = bool(created.get("secret"))
+    created_id = validate_stripe_id(created.get("id") or "", expected_prefix="we_", field_name="webhook endpoint id")
+    readback = client.request("GET", f"/v1/webhook_endpoints/{created_id}")
+    authoritative = readback if readback.get("id") == created_id else created
     return {
         "ok": True,
         "preview": False,
@@ -497,10 +547,10 @@ def upsert_webhook_endpoint(
         "plan_id": digest,
         "plan_sha256": digest,
         "endpoint": {
-            "id": created.get("id"),
-            "url": created.get("url"),
-            "status": created.get("status"),
-            "enabled_events": created.get("enabled_events"),
+            "id": authoritative.get("id"),
+            "url": authoritative.get("url"),
+            "status": authoritative.get("status"),
+            "enabled_events": authoritative.get("enabled_events"),
             "signing_secret_returned": has_secret,
         },
     }

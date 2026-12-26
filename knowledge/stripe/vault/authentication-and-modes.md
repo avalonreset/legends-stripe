@@ -30,7 +30,7 @@ legends-stripe env-audit --target-env .env --live
 
 ## API Version Pinning (`Stripe-Version`)
 
-`legends-stripe` pins `Stripe-Version: 2026-11-18.endive` by default so breaking Stripe release trains never alter response shapes silently.
+`legends-stripe` pins `Stripe-Version: 2026-12-16.endive` by default so breaking Stripe release trains never alter response shapes silently.
 
 - Inspect the active version and source (`default_pin`, `env`, `cli`, or `account`) via `legends-stripe doctor` or `legends-stripe doctor --live`.
 - Override for a single run with `--api-version <version>` or in `.env` via `STRIPE_API_VERSION=<version>`.

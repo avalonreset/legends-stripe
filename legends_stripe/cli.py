@@ -343,6 +343,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_can.add_argument("--price-id", help="Optional existing price_... ID.")
     p_can.add_argument("--amount-cents", type=int, default=100, help="Canary amount in minor units if no --price-id (default: 100).")
     p_can.add_argument("--currency", default="usd", help="Currency code (default: usd).")
+    p_can.add_argument(
+        "--run-id",
+        "--nonce",
+        dest="run_id",
+        help="Optional run identifier/nonce bound into the canary plan hash and Idempotency-Key.",
+    )
     p_can.add_argument("--apply", action="store_true", help="Execute the disposable Checkout Session creation and expiration.")
     p_can.add_argument("--confirm-plan", help="Required SHA-256 plan digest from preview when --apply is set.")
     p_can.add_argument("--live", action="store_true", help="Allow running canary on a live key (requires --apply --confirm-plan).")
@@ -408,6 +414,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Audit registered webhook endpoints for Soft-Land lifecycle event coverage and duplicates.",
     )
     p_waud.add_argument("--expected-url", help="Optional webhook URL to verify registration and Soft-Land coverage.")
+    p_waud.add_argument(
+        "--include-money-guard-events",
+        action="store_true",
+        help="Also flag endpoints missing refund/dispute clawback events (charge.refunded, charge.refund.updated, charge.dispute.created, charge.dispute.closed).",
+    )
 
     p_wups = sub.add_parser(
         "webhook-upsert",
@@ -613,6 +624,7 @@ def main(argv: list[str] | None = None) -> int:
                 price_id=args.price_id,
                 amount_cents=args.amount_cents,
                 currency=args.currency,
+                run_id=args.run_id,
                 apply=args.apply,
                 confirm_plan=args.confirm_plan,
                 allow_live=args.live,
@@ -662,7 +674,11 @@ def main(argv: list[str] | None = None) -> int:
             )
         elif args.command == "webhook-audit":
             client = _make_client(args)
-            out = audit_webhooks(client, expected_url=args.expected_url)
+            out = audit_webhooks(
+                client,
+                expected_url=args.expected_url,
+                include_money_guard_events=args.include_money_guard_events,
+            )
         elif args.command == "webhook-upsert":
             client = _make_client(args)
             ev_list = [x.strip() for x in args.events.split(",") if x.strip()] if args.events else None

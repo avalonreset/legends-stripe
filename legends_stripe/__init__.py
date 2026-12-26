@@ -1,9 +1,10 @@
 """legends-stripe: portable Stripe payments, catalog governance, B2B invoicing, treasury telemetry, and webhook fortification CLI."""
 
-__version__ = "0.2.0"
+__version__ = "0.2.1"
 
 from .api import (
     DEFAULT_STRIPE_API_VERSION,
+    MONEY_GUARD_WEBHOOK_EVENTS,
     StripeClient,
     StripeError,
     classify_key,
@@ -11,6 +12,7 @@ from .api import (
     load_dotenv_file,
     resolve_api_version,
     scrub_secrets,
+    validate_idempotency_key,
 )
 from .blueprints import get_blueprint, list_blueprints
 from .catalog import (
@@ -46,6 +48,7 @@ from .webhooks import (
 __all__ = [
     "__version__",
     "DEFAULT_STRIPE_API_VERSION",
+    "MONEY_GUARD_WEBHOOK_EVENTS",
     "StripeClient",
     "StripeError",
     "classify_key",
@@ -53,6 +56,7 @@ __all__ = [
     "load_dotenv_file",
     "resolve_api_version",
     "scrub_secrets",
+    "validate_idempotency_key",
     "audit_env_file",
     "build_price_map",
     "build_treasury_telemetry",

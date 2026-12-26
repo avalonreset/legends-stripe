@@ -4,12 +4,14 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import secrets
 from typing import Any
 
 from .api import (
     StripeClient,
     StripeError,
     plan_digest,
+    validate_idempotency_key,
     validate_price_fields,
     validate_product_fields,
     validate_statement_descriptor,
@@ -566,11 +568,26 @@ def upsert_product(
         product_id = validate_stripe_id(product_id, expected_prefix="prod_", field_name="product_id")
     action = "product-update" if product_id else "product-create"
     prices_to_deactivate: list[str] = []
+    prior_state_sha256: str | None = None
+    if product_id:
+        prior = client.request("GET", f"/v1/products/{product_id}")
+        prior_state_sha256 = plan_digest(
+            "product-prior-state",
+            {
+                "name": prior.get("name"),
+                "description": prior.get("description"),
+                "active": prior.get("active"),
+                "statement_descriptor": prior.get("statement_descriptor"),
+                "metadata": prior.get("metadata") or {},
+            },
+        )
     if product_id and not active:
         child_prices = client.list_all("/v1/prices", {"product": product_id, "active": True}, max_items=100)
         prices_to_deactivate = sorted(str(p["id"]) for p in child_prices if p.get("id"))
 
     plan_obj: dict[str, Any] = {"mode": client.mode, "product_id": product_id, "params": params}
+    if prior_state_sha256:
+        plan_obj["prior_state_sha256"] = prior_state_sha256
     if prices_to_deactivate:
         plan_obj["prices_to_deactivate"] = prices_to_deactivate
     digest = plan_digest(action, plan_obj)
@@ -630,6 +647,7 @@ def run_checkout_canary(
     amount_cents: int = 100,
     currency: str = "usd",
     product_name: str = "Legends Stripe Canary Verification",
+    run_id: str | None = None,
     apply: bool = False,
     confirm_plan: str | None = None,
     allow_live: bool = False,
@@ -651,6 +669,10 @@ def run_checkout_canary(
             "quantity": 1,
         }
 
+    cleaned_run_id = validate_idempotency_key(run_id, field_name="run_id") if run_id is not None else None
+    if cleaned_run_id is not None and len(cleaned_run_id) > 64:
+        raise StripeError(f"Invalid run_id value: exceeds 64 characters ({len(cleaned_run_id)} chars).")
+
     params = {
         "mode": "payment",
         "line_items": [line_item],
@@ -658,16 +680,23 @@ def run_checkout_canary(
         "cancel_url": "https://example.com/checkout/cancel",
         "metadata": {"legends_stripe_canary": "true"},
     }
-    plan_obj = {
+    plan_obj: dict[str, Any] = {
         "mode": client.mode,
         "price_id": price_id,
         "amount_cents": amount_cents if not price_id else None,
         "currency": currency.lower(),
         "params": params,
     }
+    if cleaned_run_id is not None:
+        plan_obj["run_id"] = cleaned_run_id
     digest = plan_digest("checkout-canary", plan_obj)
 
     if not apply:
+        next_cmd = f"Pass --apply --confirm-plan {digest}"
+        if cleaned_run_id is not None:
+            next_cmd += f" --run-id {cleaned_run_id}"
+        if client.mode == "live":
+            next_cmd += " --live"
         return {
             "ok": True,
             "preview": True,
@@ -675,36 +704,56 @@ def run_checkout_canary(
             "mode": client.mode,
             "plan_id": digest,
             "plan_sha256": digest,
+            "run_id": cleaned_run_id,
             "planned": plan_obj,
-            "next": f"Pass --apply --confirm-plan {digest}" + (" --live" if client.mode == "live" else ""),
+            "next": next_cmd,
         }
 
     client.require_mutation_gate(allow_live=allow_live)
     if confirm_plan != digest:
         raise StripeError(f"Confirmation hash mismatch: expected --confirm-plan {digest}, got {confirm_plan!r}.")
 
+    # Bind an explicit run_id deterministically into the idempotency key for safe retries,
+    # or generate a fresh per-apply nonce so back-to-back runs within 24h never collide in Stripe's cache.
+    if cleaned_run_id is not None:
+        create_idem_key = f"legends-stripe:checkout-canary:{digest[:32]}"
+        effective_run_id = cleaned_run_id
+    else:
+        exec_nonce = secrets.token_hex(8)
+        create_idem_key = f"legends-stripe:checkout-canary:{digest[:24]}:{exec_nonce}"
+        effective_run_id = exec_nonce
+
     created = client.request(
         "POST",
         "/v1/checkout/sessions",
         params,
-        idempotency_key=f"legends-stripe:checkout-canary:{digest[:32]}",
+        idempotency_key=create_idem_key,
     )
     session_id = created.get("id")
     if not session_id:
         raise StripeError("Stripe did not return a Checkout Session ID.")
     session_id = validate_stripe_id(session_id, expected_prefix="cs_", field_name="Checkout Session ID")
+    expire_idem_key = f"legends-stripe:checkout-canary-expire:{session_id}"
 
     try:
         readback_open = client.request("GET", f"/v1/checkout/sessions/{session_id}")
     except StripeError as exc:
         # Never leave a live, payable canary session open because the readback failed.
         try:
-            client.request("POST", f"/v1/checkout/sessions/{session_id}/expire")
+            client.request(
+                "POST",
+                f"/v1/checkout/sessions/{session_id}/expire",
+                idempotency_key=expire_idem_key,
+            )
             cleanup = "session expired"
         except StripeError:
             cleanup = f"cleanup FAILED, expire {session_id} manually"
         raise StripeError(f"Checkout canary readback failed ({exc}); {cleanup}.", status=exc.status, code=exc.code) from exc
-    expired = client.request("POST", f"/v1/checkout/sessions/{session_id}/expire")
+    expired = client.request(
+        "POST",
+        f"/v1/checkout/sessions/{session_id}/expire",
+        idempotency_key=expire_idem_key,
+    )
 
     return {
         "ok": True,
@@ -713,6 +762,7 @@ def run_checkout_canary(
         "mode": client.mode,
         "plan_id": digest,
         "plan_sha256": digest,
+        "run_id": effective_run_id,
         "session_id": session_id,
         "created_status": readback_open.get("status"),
         "expired_status": expired.get("status"),

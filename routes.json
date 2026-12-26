@@ -1,12 +1,12 @@
 {
   "schema": "legends.routes/v1",
   "module": "legends-stripe",
-  "version": "0.2.0",
-  "updated": "2026-12-02",
+  "version": "0.2.1",
+  "updated": "2026-12-26",
   "api_base_url": "https://api.stripe.com",
-  "default_stripe_api_version": "2026-11-18.endive",
+  "default_stripe_api_version": "2026-12-16.endive",
   "api_version_opt_out": "STRIPE_API_VERSION=account",
-  "stripe_cli_reference_version": "1.55.17",
+  "stripe_cli_reference_version": "1.57.0",
   "safety_policy": {
     "preview_first_confirm_flag": "--apply --confirm-plan <plan_sha256>",
     "live_mode_extra_flag": "--live",
@@ -278,6 +278,11 @@
       "endpoints": [
         {
           "method": "GET",
+          "path": "/v1/products/{id}",
+          "condition": "--product-id"
+        },
+        {
+          "method": "GET",
           "path": "/v1/prices",
           "condition": "--product-id --inactive"
         },
@@ -473,6 +478,11 @@
       "cost_risk": "live_write_webhook",
       "endpoints": [
         {
+          "method": "GET",
+          "path": "/v1/webhook_endpoints/{id}",
+          "condition": "--endpoint-id"
+        },
+        {
           "method": "POST",
           "path": "/v1/webhook_endpoints",
           "condition": "--apply --confirm-plan"
@@ -481,9 +491,14 @@
           "method": "POST",
           "path": "/v1/webhook_endpoints/{id}",
           "condition": "--apply --confirm-plan --endpoint-id"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/webhook_endpoints/{id}",
+          "condition": "--apply --confirm-plan"
         }
       ],
-      "description": "Preview-first create or update a Stripe webhook endpoint with SSRF host validation."
+      "description": "Preview-first create or update a Stripe webhook endpoint with SSRF host validation and readback."
     },
     {
       "id": "webhook-probe",

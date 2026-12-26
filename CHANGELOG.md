@@ -1,7 +1,15 @@
 # Changelog
 
-## Unreleased
+## 0.2.1 (2026-12-26)
 
+- Bumped tested default `Stripe-Version` pin (`DEFAULT_STRIPE_API_VERSION`) from `2026-11-18.endive` to `2026-12-16.endive`, bumped package/pack/routes version to `0.2.1`, and refreshed docs and knowledge pack references to Stripe CLI `1.57.0` while keeping Stripe Tax strictly OFF.
+- Hardened `python-webhook` and `astro-webhook` blueprints (`legends_stripe/blueprints.py`) to reject empty or whitespace-only `STRIPE_WEBHOOK_SECRET` values, compute HMAC-SHA256 over exact raw bytes before replay-window checks, handle non-ASCII `v1=` signature tokens safely without raising `TypeError`, and wrap JSON parsing in `astro-webhook` with HTTP `400` error handling.
+- Hardened `astro-b2b-invoice` and `astro-checkout` blueprints (`legends_stripe/blueprints.py`) with strict integer checks on `amount_cents` and `days_until_due` (blocking float/boolean coercion), deterministic step-scoped `Idempotency-Key` headers across all 4 B2B invoice POST steps, `price_...` validation in `astro-checkout`, and optional validated `Idempotency-Key` forwarding.
+- Hardened `env-audit` (`legends_stripe/env_tools.py`) to strip inner whitespace inside quoted `.env` values, detect `sk_`/`rk_` keys regardless of environment variable name, scrub secrets from `malformed_resource_id` errors without echoing raw secret values, and flag cross-source `client.mode` vs `.env` key mode mismatches (`client_env_mode_mismatch`) under `--live`.
+- Fixed 24-hour Stripe idempotency cache collisions (`legends_stripe/catalog.py`, `legends_stripe/webhooks.py`): `checkout-canary` now supports `--run-id` / `--nonce` and uses a fresh per-apply nonce when omitted plus deterministic `Idempotency-Key` headers on `/expire`, while `product-upsert` and `webhook-upsert` bind `prior_state_sha256` on updates and `webhook-upsert` performs `GET` readback verification.
+- Fixed treasury telemetry refund netting and Markdown reporting (`legends_stripe/telemetry.py`): `refund_failure` and `payment_refund_failure` credits now offset `refunds_gross_cents` (clamped at 0), `render_telemetry_markdown` now renders `other_fees_formatted`, `refunds_gross_formatted`, and `disputes_formatted`, and refunded or partially-refunded charges are annotated in `revenue_streams` and `itemized_events`.
+- Surfaced `json_valid` in `verify_stripe_webhook_signature` and added optional `--include-money-guard-events` (`charge.refunded`, `charge.refund.updated`, `charge.dispute.created`, `charge.dispute.closed`) plus `money_guard_coverage` to `webhook-audit` (`legends_stripe/webhooks.py`, `legends_stripe/cli.py`).
+- Added `validate_idempotency_key` (`1..255` printable ASCII, zero control chars) on `StripeClient.request`, preserved HTTP `status` on non-object JSON `StripeError`, guarded non-string inputs in `validate_stripe_id`, and validated/stripped `secret` in `sign_stripe_webhook_payload`.
 - Fixed catalog price drift: `diff_catalog_spec` now compares currency, `unit_amount`, interval and `interval_count` on lookup_key matches, so a repriced spec is planned as a new Price (`drift_from_price_id`, `summary.drifted_prices`) and `sync` transfers the lookup_key instead of reporting `in_sync`. Tiered prices without `unit_amount` are never flagged.
 - Fixed treasury dispute totals: dispute withdrawals and their reversals are summed signed (clamped at 0), so a won-dispute reversal offsets the withdrawal instead of being counted as a second loss. Only credits Stripe tags `dispute_reversal` (or that share an identified dispute's `du_`/`dp_` source) offset a loss; unrelated adjustment credits never net against disputes.
 - `diff_catalog_spec` treats a lookup_key price owned by a different or unmatched product as drift, so `sync` re-creates it on the spec's product and transfers the lookup_key.
@@ -11,7 +19,7 @@
 - Catalog sync and `product-upsert` validate API-returned `prod_`/`price_` ids before building readback paths.
 - Webhook verification now HMACs the exact raw payload bytes (no lossy UTF-8 decode), rejects negative or non-integer tolerances (`invalid_tolerance`), and reports `replay_protection: enforced|disabled`; `verify-webhook --tolerance` must be >= 1.
 - `StripeClient.request` raises `StripeError` for non-JSON or non-object success bodies instead of leaking a raw `JSONDecodeError`.
-- Added `tests/test_money_risk_hardening.py`: hermetic coverage for webhook verify, transport/idempotency, key guards, the live mutation gate on every mutator, webhook upsert, catalog sync, B2B invoices, treasury telemetry, env-audit, and offline `doctor` (branch coverage 66% -> 77%).
+- Added `tests/test_money_risk_hardening.py`: hermetic coverage for webhook verify, transport/idempotency, key guards, the live mutation gate on every mutator, webhook upsert, catalog sync, B2B invoices, treasury telemetry, env-audit, and offline `doctor`.
 
 ## 0.2.0 (2026-12-02)
 
