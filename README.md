@@ -9,6 +9,8 @@
 [![stripe](https://img.shields.io/badge/stripe-v1%20%C2%B7%20send__invoice%20%C2%B7%20hmac-000000?style=flat-square&labelColor=000000&color=ff0000)](docs/AGENT-RECIPE.md)
 [![license](https://img.shields.io/github/license/avalonreset/legends-stripe?label=license&style=flat-square&labelColor=000000&color=666666)](LICENSE)
 
+[![CTO Legends Module](https://img.shields.io/badge/cto--legends-module%20spec%20%26%20handoff-ff0000?style=flat-square&labelColor=000000)](https://cto-legends.com/modules/legends-stripe) **Live module spec & agent handoff:** [cto-legends.com/modules/legends-stripe](https://cto-legends.com/modules/legends-stripe) | **Free AI readiness grader:** [cto-legends.com/grade](https://cto-legends.com/grade)
+
 **Zero-dependency Stripe billing, orphan-free B2B Hosted Invoicing (`send_invoice`), overdue receivables radar, hash-locked catalog and checkout CLI (`legends-stripe`) for coding agents: audit `.env` test/live price-ID parity, issue 4-step bound B2B invoices with Endive `custom_fields` validation, sync price ladders behind SHA-256 plan locks, reconcile cent-exact Stripe fee drag and net retained cash, verify raw-body HMAC snapshot and v2 thin-event webhooks, and attach source-cited billing runbooks to [`legends-empire`](https://github.com/avalonreset/legends-empire).**
 
 ![Agent Handoff](assets/cards/r1/slot-1-agent-handoff.svg)
